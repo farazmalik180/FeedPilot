@@ -1,0 +1,15 @@
+crewai>=1.15.0
+litellm>=1.83.0
+groq>=1.0.0
+fastapi>=0.115.0
+uvicorn>=0.34.0
+sqlalchemy>=2.0.0
+pydantic>=2.10.0
+pydantic-settings>=2.7.0
+streamlit>=1.57.0
+pillow>=11.0.0
+httpx>=0.28.0
+boto3>=1.36.0
+python-dotenv>=1.0.1
+python-multipart>=0.0.18
+pytest>=8.3.0

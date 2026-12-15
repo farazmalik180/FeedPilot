@@ -1,0 +1,435 @@
+"""FastAPI REST API for FeedPilot multi-agent Instagram manager."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from contextlib import asynccontextmanager
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Optional
+from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+
+from config import get_settings
+from flows.approve_publish_flow import run_approve_publish_flow
+from flows.create_post_flow import run_create_post_flow
+from flows.engage_flow import run_engage_flow
+from flows.onboarding_flow import run_onboarding_flow
+from flows.weekly_report_flow import run_weekly_report_flow
+from models.db import (
+    CommentRecord,
+    OAuthTokenRecord,
+    PostRecord,
+    get_latest_brand_profile,
+    get_session,
+    init_db,
+    list_traces,
+    list_weekly_reports,
+)
+from models.schemas import (
+    BrandProfileInput,
+    CommentStatus,
+    PostBriefInput,
+    PostStatus,
+)
+from tools.instagram_api import InstagramAPIError, InstagramClient
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    cfg = get_settings()
+    cfg.ensure_directories()
+    init_db(cfg.database_url)
+    yield
+
+
+app = FastAPI(
+    title="FeedPilot API",
+    version="0.1.0",
+    description="Multi-agent AI Instagram manager powered by CrewAI Flows, Groq, and Official Instagram API.",
+    lifespan=lifespan,
+)
+
+
+class ApprovePostBody(BaseModel):
+    """Human approval payload for staging a post for publication."""
+
+    selected_variant_index: Optional[int] = Field(default=None, ge=0, le=2)
+    edited_caption: Optional[str] = None
+    human_notes: str = ""
+    scheduled_for: Optional[datetime] = None
+
+
+class RejectPostBody(BaseModel):
+    """Human rejection payload."""
+
+    reason: str = "Rejected by human reviewer"
+
+
+class ApproveCommentReplyBody(BaseModel):
+    """Human approval payload for sending an Instagram comment reply."""
+
+    reply_text: Optional[str] = None
+
+
+class EngageRequestBody(BaseModel):
+    """Optional media ID filter when fetching and triaging comments."""
+
+    media_id: Optional[str] = None
+
+
+class WeeklyReportRequestBody(BaseModel):
+    """Period label for weekly analytics generation."""
+
+    period_label: str = "Last 7 Days"
+
+
+def _serialize_post(rec: PostRecord) -> dict[str, Any]:
+    return {
+        "id": rec.id,
+        "topic": rec.topic,
+        "post_format": rec.post_format,
+        "status": rec.status,
+        "is_sponsored": rec.is_sponsored,
+        "captions": json.loads(rec.captions_json or "{}"),
+        "selected_variant_index": rec.selected_variant_index,
+        "selected_caption": rec.selected_caption,
+        "hashtags": json.loads(rec.hashtags_json or "[]"),
+        "image_paths": json.loads(rec.image_paths_json or "[]"),
+        "public_urls": json.loads(rec.public_urls_json or "[]"),
+        "alt_texts": json.loads(rec.alt_texts_json or "[]"),
+        "compliance": json.loads(rec.compliance_json or "{}"),
+        "revision_count": rec.revision_count,
+        "human_approved": rec.human_approved,
+        "human_notes": rec.human_notes,
+        "scheduled_for": rec.scheduled_for.isoformat() if rec.scheduled_for else None,
+        "ig_media_id": rec.ig_media_id,
+        "publish_error": rec.publish_error,
+        "run_id": rec.run_id,
+        "created_at": rec.created_at.isoformat() if rec.created_at else None,
+    }
+
+
+@app.get("/health")
+def health() -> dict[str, Any]:
+    """Return runtime status and configuration flags (never exposing secrets)."""
+    cfg = get_settings()
+    init_db(cfg.database_url)
+    return {
+        "status": "ok",
+        "dry_run": cfg.feedpilot_dry_run,
+        "groq_configured": bool(cfg.groq_api_key),
+        "groq_model": cfg.groq_model,
+        "instagram_configured": bool(cfg.instagram_access_token and cfg.instagram_user_id),
+        "media_host_backend": cfg.media_host_backend,
+    }
+
+
+@app.get("/media/{filename}")
+def serve_media(filename: str):
+    """Serve processed local media files for preview and tunnel-based IG publishing."""
+    cfg = get_settings()
+    media_root = Path(cfg.local_media_dir).resolve()
+    target = (media_root / Path(filename).name).resolve()
+    if not str(target).startswith(str(media_root)) or not target.exists():
+        raise HTTPException(status_code=404, detail="Media asset not found")
+    return FileResponse(target)
+
+
+@app.get("/auth/instagram/url")
+def get_instagram_oauth_url() -> dict[str, str]:
+    """Return the Business Login for Instagram authorization URL."""
+    client = InstagramClient(get_settings())
+    return {"authorize_url": client.build_oauth_authorize_url()}
+
+
+@app.get("/auth/instagram/callback")
+def instagram_oauth_callback(code: str = Query(...)) -> dict[str, Any]:
+    """Handle Business Login OAuth callback and persist long-lived token."""
+    cfg = get_settings()
+    client = InstagramClient(cfg)
+    try:
+        token_data = client.exchange_code_for_long_lived_token(code)
+    except InstagramAPIError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    ig_uid = str(token_data.get("user_id") or cfg.instagram_user_id or "me")
+    with get_session(cfg.database_url) as session:
+        existing = session.scalar(
+            select(OAuthTokenRecord).where(OAuthTokenRecord.ig_user_id == ig_uid)
+        )
+        if existing:
+            existing.access_token = token_data["access_token"]
+        else:
+            session.add(
+                OAuthTokenRecord(
+                    ig_user_id=ig_uid,
+                    access_token=token_data["access_token"],
+                    token_type="long_lived",
+                )
+            )
+        session.commit()
+    return {
+        "connected": True,
+        "ig_user_id": ig_uid,
+        "expires_in": token_data.get("expires_in", 5184000),
+        "dry_run": token_data.get("dry_run", cfg.feedpilot_dry_run),
+    }
+
+
+@app.post("/onboarding")
+def run_onboarding(brand_input: BrandProfileInput) -> dict[str, Any]:
+    """Run OnboardingFlow to build and persist brand profile + 7-day calendar."""
+    state = run_onboarding_flow(brand_input)
+    return {
+        "run_id": state.run_id,
+        "brand_profile": state.brand_profile.model_dump() if state.brand_profile else None,
+    }
+
+
+@app.get("/brand-profile")
+def get_brand_profile() -> dict[str, Any]:
+    """Return latest saved BrandProfileOutput."""
+    profile = get_latest_brand_profile(get_settings().database_url)
+    return {"brand_profile": profile.model_dump() if profile else None}
+
+
+@app.post("/posts/upload")
+async def upload_post_images(files: list[UploadFile] = File(...)) -> dict[str, list[str]]:
+    """Save uploaded images into LOCAL_MEDIA_DIR for Visual Editor processing."""
+    cfg = get_settings()
+    media_dir = Path(cfg.local_media_dir)
+    media_dir.mkdir(parents=True, exist_ok=True)
+    saved_paths: list[str] = []
+    for f in files:
+        ext = Path(f.filename or "upload.jpg").suffix or ".jpg"
+        dest = media_dir / f"upload_{uuid.uuid4().hex[:8]}{ext}"
+        content = await f.read()
+        dest.write_bytes(content)
+        saved_paths.append(str(dest))
+    return {"image_paths": saved_paths}
+
+
+@app.post("/posts/create")
+def create_post(brief: PostBriefInput) -> dict[str, Any]:
+    """Run CreatePostFlow and stage a new post awaiting explicit human approval."""
+    state = run_create_post_flow(brief)
+    cfg = get_settings()
+    with get_session(cfg.database_url) as session:
+        rec = session.get(PostRecord, state.post_id) if state.post_id else None
+        post_dict = _serialize_post(rec) if rec else None
+    return {
+        "run_id": state.run_id,
+        "revision_count": state.revision_count,
+        "post": post_dict,
+    }
+
+
+@app.get("/posts")
+def list_posts() -> dict[str, Any]:
+    """List all staged and published posts newest-first."""
+    cfg = get_settings()
+    with get_session(cfg.database_url) as session:
+        rows = session.scalars(select(PostRecord).order_by(PostRecord.id.desc())).all()
+        return {"posts": [_serialize_post(r) for r in rows]}
+
+
+@app.post("/posts/{post_id}/approve")
+def approve_post(post_id: int, body: ApprovePostBody) -> dict[str, Any]:
+    """Grant explicit human approval for a post (and optionally select/edit caption)."""
+    cfg = get_settings()
+    with get_session(cfg.database_url) as session:
+        rec = session.get(PostRecord, post_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Post #{post_id} not found")
+
+        if body.selected_variant_index is not None:
+            rec.selected_variant_index = body.selected_variant_index
+            captions = json.loads(rec.captions_json or "{}")
+            variants = captions.get("variants", [])
+            if 0 <= body.selected_variant_index < len(variants) and not body.edited_caption:
+                rec.selected_caption = variants[body.selected_variant_index]["full_caption"]
+
+        if body.edited_caption is not None and body.edited_caption.strip():
+            rec.selected_caption = body.edited_caption.strip()
+
+        rec.human_approved = True
+        rec.human_notes = body.human_notes
+        rec.scheduled_for = body.scheduled_for
+        rec.status = (
+            PostStatus.SCHEDULED.value if body.scheduled_for else PostStatus.APPROVED.value
+        )
+        session.commit()
+        session.refresh(rec)
+        return {"post": _serialize_post(rec)}
+
+
+@app.post("/posts/{post_id}/reject")
+def reject_post(post_id: int, body: RejectPostBody) -> dict[str, Any]:
+    """Reject a staged post so it cannot be published."""
+    cfg = get_settings()
+    with get_session(cfg.database_url) as session:
+        rec = session.get(PostRecord, post_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Post #{post_id} not found")
+        rec.human_approved = False
+        rec.status = PostStatus.REJECTED.value
+        rec.human_notes = body.reason
+        session.commit()
+        session.refresh(rec)
+        return {"post": _serialize_post(rec)}
+
+
+@app.post("/posts/{post_id}/publish")
+def publish_post(post_id: int) -> dict[str, Any]:
+    """Run ApprovePublishFlow for a post (blocks unless human_approved=True)."""
+    state = run_approve_publish_flow(post_id)
+    if state.result and not state.approval_ok:
+        raise HTTPException(status_code=403, detail=state.result.error_message)
+    return {
+        "run_id": state.run_id,
+        "result": state.result.model_dump() if state.result else None,
+    }
+
+
+@app.post("/comments/triage")
+def triage_comments(body: EngageRequestBody | None = None) -> dict[str, Any]:
+    """Run EngageFlow to fetch, sanitize, and draft replies for comments."""
+    media_id = body.media_id if body else None
+    state = run_engage_flow(media_id=media_id)
+    return {
+        "run_id": state.run_id,
+        "triage": state.triage.model_dump() if state.triage else None,
+    }
+
+
+@app.get("/comments")
+def list_comments() -> dict[str, Any]:
+    """List triaged comments and drafted replies."""
+    cfg = get_settings()
+    with get_session(cfg.database_url) as session:
+        rows = session.scalars(select(CommentRecord).order_by(CommentRecord.id.desc())).all()
+        return {
+            "comments": [
+                {
+                    "id": r.id,
+                    "ig_comment_id": r.ig_comment_id,
+                    "ig_media_id": r.ig_media_id,
+                    "username": r.username,
+                    "comment_text": r.comment_text,
+                    "sentiment": r.sentiment,
+                    "is_sensitive": r.is_sensitive,
+                    "prompt_injection_detected": r.prompt_injection_detected,
+                    "needs_human_review": r.needs_human_review,
+                    "flag_reason": r.flag_reason,
+                    "suggested_reply": r.suggested_reply,
+                    "status": r.status,
+                    "human_approved": r.human_approved,
+                    "ig_reply_id": r.ig_reply_id,
+                    "run_id": r.run_id,
+                }
+                for r in rows
+            ]
+        }
+
+
+@app.post("/comments/{comment_id}/approve-reply")
+def approve_and_send_comment_reply(
+    comment_id: int, body: ApproveCommentReplyBody
+) -> dict[str, Any]:
+    """Explicitly approve and send a drafted reply to an Instagram comment."""
+    cfg = get_settings()
+    with get_session(cfg.database_url) as session:
+        rec = session.get(CommentRecord, comment_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Comment #{comment_id} not found")
+        final_reply = (body.reply_text or rec.suggested_reply).strip()
+        if not final_reply:
+            raise HTTPException(status_code=400, detail="Reply text cannot be empty")
+
+        client = InstagramClient(cfg)
+        try:
+            res = client.reply_to_comment(rec.ig_comment_id, final_reply)
+        except InstagramAPIError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+        rec.suggested_reply = final_reply
+        rec.human_approved = True
+        rec.status = CommentStatus.SENT.value
+        rec.ig_reply_id = res.get("id")
+        session.commit()
+        return {
+            "sent": True,
+            "ig_reply_id": rec.ig_reply_id,
+            "dry_run": res.get("dry_run", cfg.feedpilot_dry_run),
+        }
+
+
+@app.post("/comments/{comment_id}/ignore")
+def ignore_comment(comment_id: int) -> dict[str, Any]:
+    """Mark a comment as ignored without replying."""
+    cfg = get_settings()
+    with get_session(cfg.database_url) as session:
+        rec = session.get(CommentRecord, comment_id)
+        if not rec:
+            raise HTTPException(status_code=404, detail=f"Comment #{comment_id} not found")
+        rec.status = CommentStatus.IGNORED.value
+        rec.human_approved = False
+        session.commit()
+        return {"ignored": True, "id": comment_id}
+
+
+@app.post("/reports/weekly")
+def generate_weekly_report(body: WeeklyReportRequestBody | None = None) -> dict[str, Any]:
+    """Run WeeklyReportFlow and return Analyst summary."""
+    label = body.period_label if body else "Last 7 Days"
+    state = run_weekly_report_flow(period_label=label)
+    return {
+        "run_id": state.run_id,
+        "report": state.report.model_dump() if state.report else None,
+    }
+
+
+@app.get("/reports")
+def get_weekly_reports() -> dict[str, Any]:
+    """List saved weekly reports."""
+    return {"reports": list_weekly_reports(get_settings().database_url)}
+
+
+@app.get("/traces")
+def get_traces(
+    run_id: Optional[str] = None, limit: int = Query(default=150, ge=1, le=500)
+) -> dict[str, Any]:
+    """Return agent execution traces, token usage, and estimated USD cost."""
+    traces = list_traces(run_id=run_id, limit=limit, database_url=get_settings().database_url)
+    total_tokens = sum(t["total_tokens"] for t in traces)
+    total_cost = round(sum(t["estimated_cost_usd"] for t in traces), 6)
+
+    by_run: dict[str, dict[str, Any]] = {}
+    for t in traces:
+        rid = t["run_id"]
+        bucket = by_run.setdefault(
+            rid,
+            {
+                "run_id": rid,
+                "flow_name": t["flow_name"],
+                "steps": 0,
+                "total_tokens": 0,
+                "estimated_cost_usd": 0.0,
+            },
+        )
+        bucket["steps"] += 1
+        bucket["total_tokens"] += t["total_tokens"]
+        bucket["estimated_cost_usd"] = round(
+            bucket["estimated_cost_usd"] + t["estimated_cost_usd"], 6
+        )
+
+    return {
+        "total_tokens": total_tokens,
+        "estimated_cost_usd": total_cost,
+        "runs": list(by_run.values()),
+        "steps": traces,
+    }

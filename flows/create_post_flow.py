@@ -1,0 +1,314 @@
+"""Flow 2: CreatePostFlow — Pillow visual prep, Caption Writer <-> Compliance Reviewer loop (max 2), Hashtags & Visual metadata."""
+
+from __future__ import annotations
+
+import json
+import uuid
+from typing import Optional
+from crewai import Crew, Process
+from crewai.flow.flow import Flow, listen, or_, router, start
+from pydantic import BaseModel, Field
+
+from agents.caption_writer import create_caption_task, create_caption_writer_agent
+from agents.compliance_reviewer import create_compliance_reviewer_agent, create_compliance_task
+from agents.hashtag_specialist import create_hashtag_specialist_agent, create_hashtag_task
+from agents.visual_editor import create_visual_edit_task, create_visual_editor_agent
+from config import get_settings
+from models.db import PostRecord, get_latest_brand_profile, get_session
+from models.schemas import (
+    BrandProfileOutput,
+    CaptionSetOutput,
+    ComplianceReviewOutput,
+    HashtagSetOutput,
+    PostBriefInput,
+    PostStatus,
+    VisualEditOutput,
+)
+from tools.llm_provider import get_llm, reset_trace_context, set_trace_context
+from tools.visual_engine import (
+    add_text_overlay,
+    add_watermark,
+    adjust_brightness_contrast,
+    create_sample_image,
+    crop_to_aspect_ratio,
+    resize_image,
+)
+
+MAX_COMPLIANCE_REVISIONS = 2
+
+
+class CreatePostState(BaseModel):
+    """Typed Pydantic state for CreatePostFlow."""
+
+    run_id: str = Field(default_factory=lambda: f"post_{uuid.uuid4().hex[:10]}")
+    brief: PostBriefInput
+    brand_profile: Optional[BrandProfileOutput] = None
+    processed_image_paths: list[str] = Field(default_factory=list)
+    operations_applied: list[str] = Field(default_factory=list)
+    caption_set: Optional[CaptionSetOutput] = None
+    compliance_review: Optional[ComplianceReviewOutput] = None
+    revision_count: int = 0
+    hashtag_set: Optional[HashtagSetOutput] = None
+    visual_output: Optional[VisualEditOutput] = None
+    post_id: Optional[int] = None
+
+
+class CreatePostFlow(Flow[CreatePostState]):
+    """CrewAI Flow orchestrating post drafting, bounded compliance revision, hashtags, and visuals."""
+
+    @start()
+    def prepare_visuals_and_context(self) -> str:
+        """Load brand profile and apply deterministic Pillow edits to input images."""
+        cfg = get_settings()
+        self.state.brand_profile = get_latest_brand_profile(cfg.database_url)
+
+        raw_paths = list(self.state.brief.image_paths)
+        if not raw_paths:
+            sample = create_sample_image(
+                f"{cfg.local_media_dir}/sample_{self.state.run_id}.jpg",
+                title=self.state.brief.topic[:34],
+                subtitle="FeedPilot Studio Asset",
+            )
+            raw_paths = [sample]
+
+        processed: list[str] = []
+        ops: list[str] = []
+        ratio = self.state.brief.aspect_ratio.value
+        for idx, img_path in enumerate(raw_paths):
+            cur = crop_to_aspect_ratio(img_path, ratio=ratio, output_dir=cfg.local_media_dir)
+            cur = resize_image(cur, width=1080, output_dir=cfg.local_media_dir)
+            cur = adjust_brightness_contrast(
+                cur, brightness=1.02, contrast=1.05, output_dir=cfg.local_media_dir
+            )
+            if self.state.brief.overlay_text:
+                cur = add_text_overlay(
+                    cur,
+                    text=self.state.brief.overlay_text,
+                    position="bottom",
+                    output_dir=cfg.local_media_dir,
+                )
+            if self.state.brief.watermark_text:
+                cur = add_watermark(
+                    cur,
+                    watermark_text=self.state.brief.watermark_text,
+                    output_dir=cfg.local_media_dir,
+                )
+            processed.append(cur)
+            if idx == 0:
+                ops.extend([f"crop:{ratio}", "resize:1080", "enhance:b=1.02,c=1.05"])
+                if self.state.brief.overlay_text:
+                    ops.append("text_overlay")
+                if self.state.brief.watermark_text:
+                    ops.append("watermark")
+
+        self.state.processed_image_paths = processed
+        self.state.operations_applied = ops
+        return self.state.run_id
+
+    @listen(prepare_visuals_and_context)
+    def draft_and_audit_initial(self, _run_id: str) -> ComplianceReviewOutput:
+        """Draft initial 3 captions and run initial Compliance Reviewer pass."""
+        token = set_trace_context(self.state.run_id, "CreatePostFlow")
+        try:
+            llm = get_llm(temperature=0.3)
+            writer = create_caption_writer_agent(llm=llm)
+            reviewer = create_compliance_reviewer_agent(llm=get_llm(temperature=0.0))
+
+            caption_task = create_caption_task(
+                writer, self.state.brief, brand_profile=self.state.brand_profile
+            )
+            writer_crew = Crew(
+                agents=[writer], tasks=[caption_task], process=Process.sequential, verbose=False
+            )
+            cap_res = writer_crew.kickoff()
+            captions = (
+                cap_res.pydantic
+                if isinstance(cap_res.pydantic, CaptionSetOutput)
+                else CaptionSetOutput.model_validate_json(cap_res.raw)
+            )
+            self.state.caption_set = captions
+
+            captions_text = "\n\n".join(
+                f"[{v.label}] {v.full_caption}" for v in captions.variants
+            )
+            comp_task = create_compliance_task(
+                reviewer,
+                self.state.brief,
+                caption_text_for_review=captions_text,
+                brand_profile=self.state.brand_profile,
+            )
+            comp_crew = Crew(
+                agents=[reviewer], tasks=[comp_task], process=Process.sequential, verbose=False
+            )
+            comp_res = comp_crew.kickoff()
+            review = (
+                comp_res.pydantic
+                if isinstance(comp_res.pydantic, ComplianceReviewOutput)
+                else ComplianceReviewOutput.model_validate_json(comp_res.raw)
+            )
+            self.state.compliance_review = review
+            return review
+        finally:
+            reset_trace_context(token)
+
+    @router(draft_and_audit_initial)
+    def route_after_compliance(self) -> str:
+        """Branch to revision loop if Compliance Reviewer rejected the draft."""
+        if self.state.compliance_review and self.state.compliance_review.approved:
+            return "compliance_passed"
+        return "needs_revision"
+
+    @listen("needs_revision")
+    def run_revision_loop(self) -> str:
+        """Send rejected draft back to Caption Writer up to MAX_COMPLIANCE_REVISIONS (2) times."""
+        token = set_trace_context(self.state.run_id, "CreatePostFlow")
+        try:
+            writer = create_caption_writer_agent(llm=get_llm(temperature=0.25))
+            reviewer = create_compliance_reviewer_agent(llm=get_llm(temperature=0.0))
+
+            while (
+                self.state.revision_count < MAX_COMPLIANCE_REVISIONS
+                and self.state.compliance_review is not None
+                and not self.state.compliance_review.approved
+            ):
+                self.state.revision_count += 1
+                feedback = self.state.compliance_review.revision_instructions
+                rev_task = create_caption_task(
+                    writer,
+                    self.state.brief,
+                    brand_profile=self.state.brand_profile,
+                    revision_feedback=feedback,
+                )
+                cap_res = Crew(
+                    agents=[writer], tasks=[rev_task], process=Process.sequential, verbose=False
+                ).kickoff()
+                captions = (
+                    cap_res.pydantic
+                    if isinstance(cap_res.pydantic, CaptionSetOutput)
+                    else CaptionSetOutput.model_validate_json(cap_res.raw)
+                )
+                self.state.caption_set = captions
+
+                captions_text = "\n\n".join(
+                    f"[{v.label}] {v.full_caption}" for v in captions.variants
+                )
+                comp_task = create_compliance_task(
+                    reviewer,
+                    self.state.brief,
+                    caption_text_for_review=captions_text,
+                    brand_profile=self.state.brand_profile,
+                )
+                comp_res = Crew(
+                    agents=[reviewer], tasks=[comp_task], process=Process.sequential, verbose=False
+                ).kickoff()
+                self.state.compliance_review = (
+                    comp_res.pydantic
+                    if isinstance(comp_res.pydantic, ComplianceReviewOutput)
+                    else ComplianceReviewOutput.model_validate_json(comp_res.raw)
+                )
+            return "revision_finished"
+        finally:
+            reset_trace_context(token)
+
+    @listen(or_("compliance_passed", run_revision_loop))
+    def generate_hashtags_visuals_and_stage(self) -> int:
+        """Run sequential Hashtag Specialist + Visual Editor crew with context passing and stage post for HITL."""
+        token = set_trace_context(self.state.run_id, "CreatePostFlow")
+        try:
+            llm = get_llm(temperature=0.2)
+            hashtag_agent = create_hashtag_specialist_agent(llm=llm)
+            visual_agent = create_visual_editor_agent(llm=get_llm(temperature=0.1))
+
+            hashtag_task = create_hashtag_task(hashtag_agent, self.state.brief)
+            visual_task = create_visual_edit_task(
+                visual_agent,
+                self.state.brief,
+                processed_paths=self.state.processed_image_paths,
+                public_urls=[],
+                operations_applied=self.state.operations_applied,
+                context_tasks=[hashtag_task],
+            )
+            crew = Crew(
+                agents=[hashtag_agent, visual_agent],
+                tasks=[hashtag_task, visual_task],
+                process=Process.sequential,
+                verbose=False,
+            )
+            crew.kickoff()
+
+            if hashtag_task.output and isinstance(hashtag_task.output.pydantic, HashtagSetOutput):
+                self.state.hashtag_set = hashtag_task.output.pydantic
+            elif hashtag_task.output:
+                self.state.hashtag_set = HashtagSetOutput.model_validate_json(hashtag_task.output.raw)
+
+            if visual_task.output and isinstance(visual_task.output.pydantic, VisualEditOutput):
+                self.state.visual_output = visual_task.output.pydantic
+            elif visual_task.output:
+                self.state.visual_output = VisualEditOutput.model_validate_json(visual_task.output.raw)
+            else:
+                self.state.visual_output = VisualEditOutput(
+                    edited_image_paths=self.state.processed_image_paths,
+                    public_urls=[],
+                    aspect_ratio=self.state.brief.aspect_ratio,
+                    alt_texts=[f"Visual asset for {self.state.brief.topic}"],
+                    operations_applied=self.state.operations_applied,
+                )
+
+            # Enforce actual processed local paths so downstream preview/publish always uses Pillow outputs
+            self.state.visual_output.edited_image_paths = self.state.processed_image_paths
+            self.state.visual_output.operations_applied = self.state.operations_applied
+
+            cfg = get_settings()
+            captions = self.state.caption_set
+            rec_idx = captions.recommended_index if captions else 0
+            selected_caption = (
+                captions.variants[rec_idx].full_caption if captions else ""
+            )
+            is_approved_compliance = bool(
+                self.state.compliance_review and self.state.compliance_review.approved
+            )
+            stage_status = (
+                PostStatus.PENDING_APPROVAL.value
+                if is_approved_compliance
+                else PostStatus.REVISION_REQUESTED.value
+            )
+
+            with get_session(cfg.database_url) as session:
+                rec = PostRecord(
+                    topic=self.state.brief.topic,
+                    post_format=self.state.brief.post_format,
+                    status=stage_status,
+                    is_sponsored=self.state.brief.is_sponsored,
+                    captions_json=captions.model_dump_json() if captions else "{}",
+                    selected_variant_index=rec_idx,
+                    selected_caption=selected_caption,
+                    hashtags_json=json.dumps(
+                        self.state.hashtag_set.combined_hashtags if self.state.hashtag_set else []
+                    ),
+                    image_paths_json=json.dumps(self.state.processed_image_paths),
+                    public_urls_json=json.dumps([]),
+                    alt_texts_json=json.dumps(self.state.visual_output.alt_texts),
+                    compliance_json=(
+                        self.state.compliance_review.model_dump_json()
+                        if self.state.compliance_review
+                        else "{}"
+                    ),
+                    revision_count=self.state.revision_count,
+                    human_approved=False,  # Strict HITL gate
+                    scheduled_for=self.state.brief.scheduled_for,
+                    run_id=self.state.run_id,
+                )
+                session.add(rec)
+                session.commit()
+                session.refresh(rec)
+                self.state.post_id = rec.id
+                return rec.id
+        finally:
+            reset_trace_context(token)
+
+
+def run_create_post_flow(brief: PostBriefInput) -> CreatePostState:
+    """Execute CreatePostFlow synchronously and return final state."""
+    flow = CreatePostFlow(initial_state=CreatePostState(brief=brief))
+    flow.kickoff()
+    return flow.state

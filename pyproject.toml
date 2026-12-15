@@ -1,0 +1,13 @@
+[project]
+name = "feedpilot"
+version = "0.1.0"
+description = "FeedPilot: MVP AI Instagram Manager built with CrewAI Flows, Groq, FastAPI, and Streamlit"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"

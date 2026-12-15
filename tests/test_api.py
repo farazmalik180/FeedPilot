@@ -1,0 +1,135 @@
+"""Phase 5 tests: FastAPI REST endpoints and Streamlit app syntax/smoke check."""
+
+from __future__ import annotations
+
+import py_compile
+from pathlib import Path
+from fastapi.testclient import TestClient
+import pytest
+
+from api.main import app
+from config import get_settings
+from models.db import init_db
+
+
+@pytest.fixture()
+def api_client(tmp_path: Path, monkeypatch) -> TestClient:
+    db_file = tmp_path / "api_test.db"
+    monkeypatch.setenv("FEEDPILOT_DRY_RUN", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("LLM_CACHE_PATH", str(tmp_path / "cache.db"))
+    monkeypatch.setenv("LOCAL_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("PUBLIC_BASE_URL", "https://demo.ngrok.io")
+    get_settings.cache_clear()
+    init_db(f"sqlite:///{db_file}")
+    with TestClient(app) as client:
+        yield client
+    get_settings.cache_clear()
+
+
+def test_fastapi_full_dry_run_lifecycle(api_client: TestClient) -> None:
+    health = api_client.get("/health")
+    assert health.status_code == 200
+    assert health.json()["dry_run"] is True
+
+    oauth = api_client.get("/auth/instagram/url")
+    assert oauth.status_code == 200
+    assert "graph.instagram.com" not in oauth.json()["authorize_url"]
+    assert "www.instagram.com/oauth/authorize" in oauth.json()["authorize_url"]
+
+    cb = api_client.get("/auth/instagram/callback?code=dry_code_123")
+    assert cb.status_code == 200
+    assert cb.json()["connected"] is True
+
+    onboard = api_client.post(
+        "/onboarding",
+        json={
+            "account_handle": "@api_tester",
+            "niche": "AI Engineering",
+            "target_audience": "Developers",
+        },
+    )
+    assert onboard.status_code == 200
+    assert onboard.json()["brand_profile"]["account_handle"] == "@api_tester"
+
+    created = api_client.post(
+        "/posts/create",
+        json={"topic": "Testing FastAPI + CrewAI", "post_format": "single_image"},
+    )
+    assert created.status_code == 200
+    post_id = created.json()["post"]["id"]
+    assert created.json()["post"]["human_approved"] is False
+
+    # Publishing before approval MUST return 403
+    blocked = api_client.post(f"/posts/{post_id}/publish")
+    assert blocked.status_code == 403
+
+    # Approve and publish
+    approved = api_client.post(
+        f"/posts/{post_id}/approve",
+        json={"selected_variant_index": 1, "human_notes": "Looks good!"},
+    )
+    assert approved.status_code == 200
+    assert approved.json()["post"]["human_approved"] is True
+
+    published = api_client.post(f"/posts/{post_id}/publish")
+    assert published.status_code == 200
+    assert published.json()["result"]["status"] == "PUBLISHED"
+
+    # Comments triage + approve reply
+    triage = api_client.post("/comments/triage", json={})
+    assert triage.status_code == 200
+    comments = api_client.get("/comments").json()["comments"]
+    assert len(comments) == 4
+    first_id = comments[0]["id"]
+    sent = api_client.post(f"/comments/{first_id}/approve-reply", json={"reply_text": "Thanks!"})
+    assert sent.status_code == 200
+    assert sent.json()["sent"] is True
+
+    # Weekly report & traces
+    report = api_client.post("/reports/weekly", json={"period_label": "Sprint 1"})
+    assert report.status_code == 200
+    assert report.json()["report"]["data_source"] == "dry_run_fixture"
+
+    traces = api_client.get("/traces")
+    assert traces.status_code == 200
+    assert traces.json()["total_tokens"] > 0
+
+
+def test_streamlit_app_renders_cleanly(monkeypatch) -> None:
+    py_compile.compile("ui/app.py", doraise=True)
+    from types import SimpleNamespace
+    from streamlit.testing.v1 import AppTest
+
+    class FakeHttpClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url: str, params=None):
+            if url.endswith("/health"):
+                data = {
+                    "status": "ok",
+                    "dry_run": True,
+                    "groq_configured": False,
+                    "groq_model": "groq/llama-3.3-70b-versatile",
+                    "instagram_configured": False,
+                    "media_host_backend": "local",
+                }
+            else:
+                data = {"posts": [], "comments": [], "reports": [], "runs": [], "steps": []}
+            return SimpleNamespace(json=lambda: data, raise_for_status=lambda: None)
+
+    monkeypatch.setattr("httpx.Client", FakeHttpClient)
+    app_path = Path(__file__).resolve().parent.parent / "ui" / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=20)
+    at.run()
+    assert not at.exception
+    assert len(at.title) == 1
+    assert at.title[0].value == "FeedPilot studio"

@@ -1,0 +1,304 @@
+"""SQLite persistence layer using SQLAlchemy 2.0."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any, Optional
+from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, create_engine, select
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
+
+from config import get_settings
+from models.schemas import (
+    AgentStepTrace,
+    BrandProfileOutput,
+    CommentStatus,
+    PostStatus,
+    WeeklyReportOutput,
+)
+
+
+class Base(DeclarativeBase):
+    """SQLAlchemy declarative base."""
+
+
+class BrandProfileRecord(Base):
+    """Stored brand profile and 7-day calendar."""
+
+    __tablename__ = "brand_profiles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_handle: Mapped[str] = mapped_column(String(120), index=True)
+    niche: Mapped[str] = mapped_column(String(200), default="")
+    profile_json: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class PostRecord(Base):
+    """Stored Instagram post draft, review history, and publication metadata."""
+
+    __tablename__ = "posts"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    topic: Mapped[str] = mapped_column(String(300))
+    post_format: Mapped[str] = mapped_column(String(32), default="single_image")
+    status: Mapped[str] = mapped_column(String(32), default=PostStatus.DRAFT.value, index=True)
+    is_sponsored: Mapped[bool] = mapped_column(Boolean, default=False)
+    captions_json: Mapped[str] = mapped_column(Text, default="{}")
+    selected_variant_index: Mapped[int] = mapped_column(Integer, default=0)
+    selected_caption: Mapped[str] = mapped_column(Text, default="")
+    hashtags_json: Mapped[str] = mapped_column(Text, default="[]")
+    image_paths_json: Mapped[str] = mapped_column(Text, default="[]")
+    public_urls_json: Mapped[str] = mapped_column(Text, default="[]")
+    alt_texts_json: Mapped[str] = mapped_column(Text, default="[]")
+    compliance_json: Mapped[str] = mapped_column(Text, default="{}")
+    revision_count: Mapped[int] = mapped_column(Integer, default=0)
+    human_approved: Mapped[bool] = mapped_column(Boolean, default=False)
+    human_notes: Mapped[str] = mapped_column(Text, default="")
+    scheduled_for: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    ig_media_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    publish_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    run_id: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+
+class CommentRecord(Base):
+    """Stored Instagram comment and HITL-gated reply draft."""
+
+    __tablename__ = "comments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ig_comment_id: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    ig_media_id: Mapped[str] = mapped_column(String(120), index=True)
+    username: Mapped[str] = mapped_column(String(120))
+    comment_text: Mapped[str] = mapped_column(Text)
+    sentiment: Mapped[str] = mapped_column(String(32), default="neutral")
+    is_sensitive: Mapped[bool] = mapped_column(Boolean, default=False)
+    prompt_injection_detected: Mapped[bool] = mapped_column(Boolean, default=False)
+    needs_human_review: Mapped[bool] = mapped_column(Boolean, default=False)
+    flag_reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    suggested_reply: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(32), default=CommentStatus.PENDING.value)
+    human_approved: Mapped[bool] = mapped_column(Boolean, default=False)
+    ig_reply_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    run_id: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class WeeklyReportRecord(Base):
+    """Stored Analyst weekly reports."""
+
+    __tablename__ = "weekly_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    period_label: Mapped[str] = mapped_column(String(120))
+    account_handle: Mapped[str] = mapped_column(String(120))
+    data_source: Mapped[str] = mapped_column(String(64))
+    report_json: Mapped[str] = mapped_column(Text)
+    run_id: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class TraceRecord(Base):
+    """Stored agent step trace with token and cost telemetry."""
+
+    __tablename__ = "agent_traces"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    run_id: Mapped[str] = mapped_column(String(64), index=True)
+    flow_name: Mapped[str] = mapped_column(String(64), index=True)
+    agent_name: Mapped[str] = mapped_column(String(120))
+    step_name: Mapped[str] = mapped_column(String(120))
+    model: Mapped[str] = mapped_column(String(120))
+    status: Mapped[str] = mapped_column(String(32))
+    prompt_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    completion_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    total_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    estimated_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0)
+    details: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+class OAuthTokenRecord(Base):
+    """Stores Business Login for Instagram user token metadata."""
+
+    __tablename__ = "oauth_tokens"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ig_user_id: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    username: Mapped[str] = mapped_column(String(120), default="")
+    access_token: Mapped[str] = mapped_column(Text)
+    token_type: Mapped[str] = mapped_column(String(32), default="long_lived")
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
+_engines: dict[str, Any] = {}
+_session_factories: dict[str, sessionmaker[Session]] = {}
+
+
+def get_engine(database_url: Optional[str] = None):
+    """Get or create SQLAlchemy engine for the configured database URL."""
+    url = database_url or get_settings().database_url
+    if url not in _engines:
+        connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
+        engine = create_engine(url, connect_args=connect_args, future=True)
+        Base.metadata.create_all(engine)
+        _engines[url] = engine
+        _session_factories[url] = sessionmaker(bind=engine, expire_on_commit=False)
+    return _engines[url]
+
+
+def get_session(database_url: Optional[str] = None) -> Session:
+    """Create a new SQLAlchemy session."""
+    url = database_url or get_settings().database_url
+    get_engine(url)
+    return _session_factories[url]()
+
+
+def init_db(database_url: Optional[str] = None) -> None:
+    """Initialize all database tables."""
+    get_engine(database_url)
+
+
+def dispose_engines() -> None:
+    """Dispose all cached SQLAlchemy engines (releases SQLite file handles on Windows)."""
+    for eng in _engines.values():
+        eng.dispose()
+    _engines.clear()
+    _session_factories.clear()
+
+
+def save_brand_profile(
+    profile: BrandProfileOutput, niche: str = "", database_url: Optional[str] = None
+) -> BrandProfileRecord:
+    """Persist a generated BrandProfileOutput."""
+    with get_session(database_url) as session:
+        rec = BrandProfileRecord(
+            account_handle=profile.account_handle,
+            niche=niche,
+            profile_json=profile.model_dump_json(),
+        )
+        session.add(rec)
+        session.commit()
+        session.refresh(rec)
+        return rec
+
+
+def get_latest_brand_profile(database_url: Optional[str] = None) -> Optional[BrandProfileOutput]:
+    """Return the most recently created brand profile, if any."""
+    with get_session(database_url) as session:
+        stmt = select(BrandProfileRecord).order_by(BrandProfileRecord.id.desc()).limit(1)
+        rec = session.scalar(stmt)
+        if not rec:
+            return None
+        return BrandProfileOutput.model_validate_json(rec.profile_json)
+
+
+def save_trace(trace: AgentStepTrace, database_url: Optional[str] = None) -> TraceRecord:
+    """Persist an agent step trace."""
+    with get_session(database_url) as session:
+        rec = TraceRecord(
+            run_id=trace.run_id,
+            flow_name=trace.flow_name,
+            agent_name=trace.agent_name,
+            step_name=trace.step_name,
+            model=trace.model,
+            status=trace.status,
+            prompt_tokens=trace.prompt_tokens,
+            completion_tokens=trace.completion_tokens,
+            total_tokens=trace.total_tokens,
+            estimated_cost_usd=trace.estimated_cost_usd,
+            latency_ms=trace.latency_ms,
+            details=trace.details,
+        )
+        session.add(rec)
+        session.commit()
+        session.refresh(rec)
+        return rec
+
+
+def list_traces(
+    run_id: Optional[str] = None, limit: int = 100, database_url: Optional[str] = None
+) -> list[dict[str, Any]]:
+    """List recorded traces optionally filtered by run_id."""
+    with get_session(database_url) as session:
+        stmt = select(TraceRecord).order_by(TraceRecord.id.desc()).limit(limit)
+        if run_id:
+            stmt = (
+                select(TraceRecord)
+                .where(TraceRecord.run_id == run_id)
+                .order_by(TraceRecord.id.asc())
+            )
+        rows = session.scalars(stmt).all()
+        return [
+            {
+                "id": r.id,
+                "run_id": r.run_id,
+                "flow_name": r.flow_name,
+                "agent_name": r.agent_name,
+                "step_name": r.step_name,
+                "model": r.model,
+                "status": r.status,
+                "prompt_tokens": r.prompt_tokens,
+                "completion_tokens": r.completion_tokens,
+                "total_tokens": r.total_tokens,
+                "estimated_cost_usd": round(r.estimated_cost_usd, 6),
+                "latency_ms": r.latency_ms,
+                "details": r.details,
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+
+
+def save_weekly_report(
+    report: WeeklyReportOutput, run_id: str = "", database_url: Optional[str] = None
+) -> WeeklyReportRecord:
+    """Persist a generated WeeklyReportOutput."""
+    with get_session(database_url) as session:
+        rec = WeeklyReportRecord(
+            period_label=report.period_label,
+            account_handle=report.account_handle,
+            data_source=report.data_source,
+            report_json=report.model_dump_json(),
+            run_id=run_id,
+        )
+        session.add(rec)
+        session.commit()
+        session.refresh(rec)
+        return rec
+
+
+def list_weekly_reports(database_url: Optional[str] = None) -> list[dict[str, Any]]:
+    """Return all saved weekly reports newest-first."""
+    with get_session(database_url) as session:
+        rows = session.scalars(
+            select(WeeklyReportRecord).order_by(WeeklyReportRecord.id.desc())
+        ).all()
+        out = []
+        for r in rows:
+            data = json.loads(r.report_json)
+            data["id"] = r.id
+            data["run_id"] = r.run_id
+            data["created_at"] = r.created_at.isoformat() if r.created_at else None
+            out.append(data)
+        return out
