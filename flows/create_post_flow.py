@@ -65,12 +65,26 @@ class CreatePostFlow(Flow[CreatePostState]):
 
         raw_paths = list(self.state.brief.image_paths)
         if not raw_paths:
-            sample = create_sample_image(
-                f"{cfg.local_media_dir}/sample_{self.state.run_id}.jpg",
-                title=self.state.brief.topic[:34],
-                subtitle="FeedPilot Studio Asset",
-            )
-            raw_paths = [sample]
+            if self.state.brief.post_format == "carousel":
+                raw_paths = [
+                    create_sample_image(
+                        f"{cfg.local_media_dir}/sample_{self.state.run_id}_1.jpg",
+                        title=f"{self.state.brief.topic[:28]} (1/2)",
+                        subtitle="FeedPilot Carousel Slide 1",
+                    ),
+                    create_sample_image(
+                        f"{cfg.local_media_dir}/sample_{self.state.run_id}_2.jpg",
+                        title=f"{self.state.brief.topic[:28]} (2/2)",
+                        subtitle="FeedPilot Carousel Slide 2",
+                    ),
+                ]
+            else:
+                sample = create_sample_image(
+                    f"{cfg.local_media_dir}/sample_{self.state.run_id}.jpg",
+                    title=self.state.brief.topic[:34],
+                    subtitle="FeedPilot Studio Asset",
+                )
+                raw_paths = [sample]
 
         processed: list[str] = []
         ops: list[str] = []

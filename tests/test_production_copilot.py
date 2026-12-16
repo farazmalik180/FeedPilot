@@ -1,0 +1,154 @@
+"""Production-grade tests: encryption at rest, secret redaction, ChatCopilotFlow, @handle persistence, idempotency, and scheduled posts."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from fastapi.testclient import TestClient
+import pytest
+
+from api.main import app
+from config import get_settings
+from models.db import OAuthTokenRecord, dispose_engines, get_oauth_token, get_session, init_db, save_oauth_token
+from tools.crypto import decrypt_token, encrypt_token, redact_secrets
+from tools.llm_provider import _maybe_parse_response_model
+from models.schemas import ChatIntentClassification
+
+
+@pytest.fixture()
+def prod_client(tmp_path: Path, monkeypatch) -> TestClient:
+    db_file = tmp_path / "prod.db"
+    monkeypatch.setenv("FEEDPILOT_DRY_RUN", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("FEEDPILOT_ENCRYPTION_KEY", "test-passphrase-for-fernet-key")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("LLM_CACHE_PATH", str(tmp_path / "cache.db"))
+    monkeypatch.setenv("LOCAL_MEDIA_DIR", str(tmp_path / "media"))
+    get_settings.cache_clear()
+    dispose_engines()
+    init_db(f"sqlite:///{db_file}")
+    with TestClient(app) as client:
+        yield client
+    dispose_engines()
+    get_settings.cache_clear()
+
+
+def test_token_encryption_and_secret_redaction(tmp_path: Path) -> None:
+    db_url = f"sqlite:///{tmp_path / 'enc.db'}"
+    init_db(db_url)
+    secret = "IGAA_real_live_token_1234567890"
+    enc = encrypt_token(secret)
+    assert enc.startswith("enc:")
+    assert secret not in enc
+    assert decrypt_token(enc) == secret
+
+    save_oauth_token("ig_1", secret, username="creator", database_url=db_url, workspace_id="ws_enc")
+    with get_session(db_url) as session:
+        raw_row = session.query(OAuthTokenRecord).filter_by(workspace_id="ws_enc").first()
+        assert raw_row is not None
+        assert raw_row.access_token.startswith("enc:")
+        assert secret not in raw_row.access_token
+    loaded = get_oauth_token(database_url=db_url, workspace_id="ws_enc")
+    assert loaded is not None and loaded["access_token"] == secret
+
+    masked = redact_secrets("key=gsk_abcdefghijklmno access_token=tok_secret_123 Bearer jwt.abc.xyz")
+    assert "gsk_abcdefghijklmno" not in masked
+    assert "tok_secret_123" not in masked
+    assert "jwt.abc.xyz" not in masked
+    dispose_engines()
+
+
+def test_json_repair_recovers_malformed_llm_output() -> None:
+    malformed = "Sure! Here is JSON:\n```json\n{intent: 'weekly_report', assistant_reply: 'Here is your summary.',}\n```"
+    parsed = _maybe_parse_response_model(malformed, ChatIntentClassification)
+    assert isinstance(parsed, ChatIntentClassification)
+    assert parsed.intent == "weekly_report"
+
+
+def test_chat_copilot_handle_hitl_idempotency_and_scheduled(prod_client: TestClient) -> None:
+    hdr = {"X-Workspace-ID": "ws_copilot"}
+
+    # 1. Invalid @handle rejected; valid @handle normalized & persisted
+    bad = prod_client.post("/workspace/profile", json={"account_handle": "bad handle!!"}, headers=hdr)
+    assert bad.status_code == 422
+
+    ok = prod_client.post(
+        "/workspace/profile",
+        json={"account_handle": "roastcraft.co", "niche": "Specialty coffee", "language": "English"},
+        headers=hdr,
+    )
+    assert ok.status_code == 200
+    assert ok.json()["account_handle"] == "@roastcraft.co"
+    assert "X-Request-ID" in ok.headers
+
+    # 2. Verify IG endpoint syncs cleanly in dry-run
+    ver = prod_client.post("/auth/instagram/verify", headers=hdr)
+    assert ver.status_code == 200
+    assert ver.json()["verified"] is True
+
+    # 3. Chat Copilot: Onboarding
+    c1 = prod_client.post(
+        "/chat",
+        json={"message": "Build a 7-day calendar for @roastcraft.co in specialty coffee"},
+        headers=hdr,
+    )
+    assert c1.status_code == 200
+    assert c1.json()["intent"] == "onboarding"
+    assert c1.json()["brand_profile"] is not None
+
+    # 4. Chat Copilot: Draft post
+    c2 = prod_client.post(
+        "/chat",
+        json={"message": "Draft a carousel about 3 pour-over brewing mistakes"},
+        headers=hdr,
+    )
+    assert c2.status_code == 200
+    assert c2.json()["intent"] == "create_post"
+    assert c2.json()["requires_hitl_approval"] is True
+    post_id = c2.json()["post"]["id"]
+
+    # 5. Chat Copilot: Autonomous publish request MUST BE BLOCKED by HITL
+    c3 = prod_client.post(
+        "/chat",
+        json={"message": "Publish it right now"},
+        headers=hdr,
+    )
+    assert c3.status_code == 200
+    assert c3.json()["intent"] == "publish_blocked_hitl"
+
+    # 6. Chat Copilot: Triage comments & weekly report
+    c4 = prod_client.post("/chat", json={"message": "Check my latest comments"}, headers=hdr)
+    assert c4.status_code == 200
+    assert c4.json()["intent"] == "engage_comments"
+    assert c4.json()["comments_triaged"] == 4
+
+    c5 = prod_client.post("/chat", json={"message": "Show my weekly analytics"}, headers=hdr)
+    assert c5.status_code == 200
+    assert c5.json()["intent"] == "weekly_report"
+    assert c5.json()["report"] is not None
+
+    # Chat history persisted
+    hist = prod_client.get("/chat/history", headers=hdr).json()["messages"]
+    assert len(hist) == 10  # 5 user + 5 assistant turns
+
+    # 7. Scheduled + idempotent publish
+    past_time = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    app_resp = prod_client.post(
+        f"/posts/{post_id}/approve",
+        json={"scheduled_for": past_time},
+        headers=hdr,
+    )
+    assert app_resp.status_code == 200
+    assert app_resp.json()["post"]["status"] == "SCHEDULED"
+
+    sched = prod_client.post("/posts/run-scheduled", headers=hdr)
+    assert sched.status_code == 200
+    assert sched.json()["published_count"] == 1
+    assert sched.json()["results"][0]["status"] == "PUBLISHED"
+    first_media_id = sched.json()["results"][0]["ig_media_id"]
+    assert first_media_id is not None
+
+    # Calling publish again must be idempotent (same ig_media_id, not re-published)
+    again = prod_client.post(f"/posts/{post_id}/publish", headers=hdr)
+    assert again.status_code == 200
+    assert again.json()["result"]["ig_media_id"] == first_media_id

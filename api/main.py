@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime
@@ -14,32 +15,44 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 
 from config import get_settings
-from flows.approve_publish_flow import run_approve_publish_flow
+from flows.approve_publish_flow import run_approve_publish_flow, run_due_scheduled_posts
+from flows.chat_flow import run_chat_copilot_flow
 from flows.create_post_flow import run_create_post_flow
 from flows.engage_flow import run_engage_flow
 from flows.onboarding_flow import run_onboarding_flow
 from flows.weekly_report_flow import run_weekly_report_flow
 from models.db import (
     BrandProfileRecord,
+    ChatMessageRecord,
     CommentRecord,
     OAuthTokenRecord,
     PostRecord,
     TraceRecord,
     WeeklyReportRecord,
+    WorkspaceSettingsRecord,
     get_latest_brand_profile,
+    get_oauth_token,
     get_session,
+    get_workspace_settings,
     init_db,
+    list_chat_messages,
     list_traces,
     list_weekly_reports,
+    save_oauth_token,
+    upsert_workspace_settings,
 )
 from models.schemas import (
     AspectRatio,
     BrandProfileInput,
+    ChatRequest,
     CommentStatus,
     PostBriefInput,
     PostStatus,
+    WorkspaceProfileUpdate,
+    normalize_instagram_handle,
 )
 from tools.instagram_api import InstagramAPIError, InstagramClient
+from tools.logging_config import get_logger
 from tools.runtime_context import (
     RuntimeConfig,
     get_runtime_config,
@@ -47,6 +60,8 @@ from tools.runtime_context import (
     sanitize_workspace_id,
     set_runtime_config,
 )
+
+logger = get_logger("feedpilot.api")
 
 
 @asynccontextmanager
@@ -59,7 +74,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="FeedPilot API",
-    version="0.2.0",
+    version="0.3.0",
     description="Multi-agent AI Instagram manager powered by CrewAI Flows, Groq, and Official Instagram API.",
     lifespan=lifespan,
 )
@@ -67,24 +82,51 @@ app = FastAPI(
 
 @app.middleware("http")
 async def bind_runtime_context_middleware(request: Request, call_next):
-    """Bind per-user workspace isolation and session BYOK overrides from headers."""
+    """Bind per-user workspace isolation, session BYOK overrides, and structured request logging."""
+    start_ts = time.perf_counter()
+    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:12]
     dry_hdr = request.headers.get("X-Dry-Run")
     dry_override: Optional[bool] = None
     if dry_hdr is not None and dry_hdr.strip() != "":
         dry_override = dry_hdr.strip().lower() in ("1", "true", "yes")
 
+    ws_id = sanitize_workspace_id(request.headers.get("X-Workspace-ID"))
+    ig_token = request.headers.get("X-IG-Access-Token") or None
+    ig_uid = request.headers.get("X-IG-User-ID") or None
+
+    # Hydrate encrypted workspace OAuth token if live header wasn't sent directly
+    if not ig_token:
+        stored = get_oauth_token(get_settings().database_url, workspace_id=ws_id)
+        if stored and stored.get("access_token"):
+            ig_token = stored["access_token"]
+            ig_uid = ig_uid or stored.get("ig_user_id") or None
+
     rt = RuntimeConfig(
-        workspace_id=sanitize_workspace_id(request.headers.get("X-Workspace-ID")),
+        workspace_id=ws_id,
         groq_api_key=request.headers.get("X-Groq-Api-Key") or None,
         groq_model=request.headers.get("X-Groq-Model") or None,
         dry_run=dry_override,
-        instagram_access_token=request.headers.get("X-IG-Access-Token") or None,
-        instagram_user_id=request.headers.get("X-IG-User-ID") or None,
+        instagram_access_token=ig_token,
+        instagram_user_id=ig_uid,
         language=request.headers.get("X-Output-Language") or "English",
     )
     token = set_runtime_config(rt)
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        latency_ms = int((time.perf_counter() - start_ts) * 1000)
+        response.headers["X-Request-ID"] = request_id
+        logger.info(
+            "http_request",
+            extra={
+                "request_id": request_id,
+                "workspace_id": ws_id,
+                "method": request.method,
+                "path": request.url.path,
+                "status_code": response.status_code,
+                "latency_ms": latency_ms,
+            },
+        )
+        return response
     finally:
         reset_runtime_config(token)
 
@@ -169,9 +211,11 @@ def health() -> dict[str, Any]:
         (rt.instagram_access_token or cfg.instagram_access_token)
         and (rt.instagram_user_id or cfg.instagram_user_id)
     )
+    ws_profile = get_workspace_settings(cfg.database_url, rt.workspace_id)
     return {
         "status": "ok",
         "workspace_id": rt.workspace_id,
+        "account_handle": ws_profile.get("account_handle", ""),
         "dry_run": eff_dry,
         "groq_configured": eff_groq,
         "groq_model": rt.groq_model or cfg.groq_model,
@@ -179,6 +223,28 @@ def health() -> dict[str, Any]:
         "media_host_backend": cfg.media_host_backend,
         "language": rt.language,
     }
+
+
+@app.get("/workspace/profile")
+def read_workspace_profile() -> dict[str, Any]:
+    """Return active workspace's saved @handle, niche, and language."""
+    cfg = get_settings()
+    rt = get_runtime_config()
+    return get_workspace_settings(cfg.database_url, rt.workspace_id)
+
+
+@app.post("/workspace/profile")
+def save_workspace_profile(body: WorkspaceProfileUpdate) -> dict[str, Any]:
+    """Persist validated Instagram @handle and defaults for the active workspace."""
+    cfg = get_settings()
+    rt = get_runtime_config()
+    return upsert_workspace_settings(
+        account_handle=body.account_handle,
+        niche=body.niche,
+        language=body.language,
+        database_url=cfg.database_url,
+        workspace_id=rt.workspace_id,
+    )
 
 
 @app.get("/media/{filename}")
@@ -201,7 +267,7 @@ def get_instagram_oauth_url() -> dict[str, str]:
 
 @app.get("/auth/instagram/callback")
 def instagram_oauth_callback(code: str = Query(...)) -> dict[str, Any]:
-    """Handle Business Login OAuth callback and persist long-lived token."""
+    """Handle Business Login OAuth callback and persist encrypted long-lived token."""
     cfg = get_settings()
     ws = get_runtime_config().workspace_id
     client = InstagramClient(cfg)
@@ -211,25 +277,12 @@ def instagram_oauth_callback(code: str = Query(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     ig_uid = str(token_data.get("user_id") or cfg.instagram_user_id or "me")
-    with get_session(cfg.database_url) as session:
-        existing = session.scalar(
-            select(OAuthTokenRecord).where(
-                OAuthTokenRecord.workspace_id == ws,
-                OAuthTokenRecord.ig_user_id == ig_uid,
-            )
-        )
-        if existing:
-            existing.access_token = token_data["access_token"]
-        else:
-            session.add(
-                OAuthTokenRecord(
-                    workspace_id=ws,
-                    ig_user_id=ig_uid,
-                    access_token=token_data["access_token"],
-                    token_type="long_lived",
-                )
-            )
-        session.commit()
+    save_oauth_token(
+        ig_user_id=ig_uid,
+        access_token=token_data["access_token"],
+        database_url=cfg.database_url,
+        workspace_id=ws,
+    )
     return {
         "connected": True,
         "workspace_id": ws,
@@ -239,13 +292,67 @@ def instagram_oauth_callback(code: str = Query(...)) -> dict[str, Any]:
     }
 
 
+@app.post("/auth/instagram/verify")
+def verify_instagram_connection() -> dict[str, Any]:
+    """Verify active Instagram token via GET /me and sync verified @username into workspace."""
+    cfg = get_settings()
+    rt = get_runtime_config()
+    client = InstagramClient(cfg)
+    try:
+        profile = client.get_profile()
+    except InstagramAPIError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    username = profile.get("username", "")
+    if username:
+        try:
+            handle = normalize_instagram_handle(username)
+            cur = get_workspace_settings(cfg.database_url, rt.workspace_id)
+            upsert_workspace_settings(
+                account_handle=handle,
+                niche=cur.get("niche", "Creator & digital workflows"),
+                language=cur.get("language", rt.language),
+                database_url=cfg.database_url,
+                workspace_id=rt.workspace_id,
+            )
+        except ValueError:
+            pass
+    return {"verified": True, "profile": profile}
+
+
+@app.post("/chat")
+def chat_copilot_turn(body: ChatRequest) -> dict[str, Any]:
+    """Run ChatCopilotFlow for natural-language multi-agent orchestration."""
+    state = run_chat_copilot_flow(body)
+    return state.response.model_dump() if state.response else {"run_id": state.run_id}
+
+
+@app.get("/chat/history")
+def chat_copilot_history(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+    """Return persisted Copilot chat history for the active workspace."""
+    cfg = get_settings()
+    ws = get_runtime_config().workspace_id
+    return {"messages": list_chat_messages(limit=limit, database_url=cfg.database_url, workspace_id=ws)}
+
+
 @app.post("/demo/quickstart")
 def run_quickstart_tour(body: QuickstartBody | None = None) -> dict[str, Any]:
     """Populate the caller's workspace with a complete 1-click guided sample."""
     req = body or QuickstartBody()
+    try:
+        handle = normalize_instagram_handle(req.account_handle) or "@creator_demo"
+    except ValueError:
+        handle = "@creator_demo"
+    upsert_workspace_settings(
+        account_handle=handle,
+        niche=req.niche,
+        language=req.language,
+        database_url=get_settings().database_url,
+        workspace_id=get_runtime_config().workspace_id,
+    )
     onboard = run_onboarding_flow(
         BrandProfileInput(
-            account_handle=req.account_handle,
+            account_handle=handle,
             niche=req.niche,
             target_audience="Creators, solo founders, and curious learners",
             tone_keywords=["clear", "helpful", "authentic"],
@@ -261,7 +368,7 @@ def run_quickstart_tour(body: QuickstartBody | None = None) -> dict[str, Any]:
             is_sponsored=False,
             aspect_ratio=AspectRatio.PORTRAIT,
             overlay_text="Save 5 Hours/Week",
-            watermark_text=req.account_handle,
+            watermark_text=handle,
             language=req.language,
         )
     )
@@ -269,6 +376,7 @@ def run_quickstart_tour(body: QuickstartBody | None = None) -> dict[str, Any]:
     report = run_weekly_report_flow("Sample 7-Day Snapshot")
     return {
         "workspace_id": get_runtime_config().workspace_id,
+        "account_handle": handle,
         "onboard_run_id": onboard.run_id,
         "post_id": created.post_id,
         "comments_triaged": len(engage.triage.drafts) if engage.triage else 0,
@@ -289,6 +397,8 @@ def reset_workspace() -> dict[str, Any]:
             WeeklyReportRecord,
             TraceRecord,
             OAuthTokenRecord,
+            WorkspaceSettingsRecord,
+            ChatMessageRecord,
         ):
             session.execute(delete(model).where(model.workspace_id == ws))
         session.commit()
@@ -415,6 +525,13 @@ def publish_post(post_id: int) -> dict[str, Any]:
         "run_id": state.run_id,
         "result": state.result.model_dump() if state.result else None,
     }
+
+
+@app.post("/posts/run-scheduled")
+def trigger_due_scheduled_posts() -> dict[str, Any]:
+    """Publish all due human-approved SCHEDULED posts in the active workspace."""
+    results = run_due_scheduled_posts()
+    return {"published_count": len(results), "results": [r.model_dump() for r in results]}
 
 
 @app.post("/comments/triage")

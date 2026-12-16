@@ -27,6 +27,7 @@ from models.schemas import (
     PostStatus,
     WeeklyReportOutput,
 )
+from tools.crypto import decrypt_token, encrypt_token, redact_secrets
 from tools.runtime_context import get_runtime_config
 
 
@@ -175,6 +176,39 @@ class OAuthTokenRecord(Base):
     )
 
 
+class WorkspaceSettingsRecord(Base):
+    """Per-workspace user identity (@handle) and preferences."""
+
+    __tablename__ = "workspace_settings"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    account_handle: Mapped[str] = mapped_column(String(64), default="")
+    niche: Mapped[str] = mapped_column(String(200), default="Creator & digital workflows")
+    language: Mapped[str] = mapped_column(String(40), default="English")
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+
+class ChatMessageRecord(Base):
+    """Persisted Copilot Chat conversation turn scoped to a workspace."""
+
+    __tablename__ = "chat_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
+    role: Mapped[str] = mapped_column(String(16))
+    content: Mapped[str] = mapped_column(Text)
+    intent: Mapped[str] = mapped_column(String(64), default="")
+    metadata_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
+    )
+
+
 _engines: dict[str, Any] = {}
 _session_factories: dict[str, sessionmaker[Session]] = {}
 
@@ -297,7 +331,7 @@ def save_trace(
             total_tokens=trace.total_tokens,
             estimated_cost_usd=trace.estimated_cost_usd,
             latency_ms=trace.latency_ms,
-            details=trace.details,
+            details=redact_secrets(trace.details),
         )
         session.add(rec)
         session.commit()
@@ -393,3 +427,173 @@ def list_weekly_reports(
             data["created_at"] = r.created_at.isoformat() if r.created_at else None
             out.append(data)
         return out
+
+
+def upsert_workspace_settings(
+    account_handle: str,
+    niche: str = "Creator & digital workflows",
+    language: str = "English",
+    database_url: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Create or update the active workspace's Instagram handle and defaults."""
+    ws = _active_workspace(workspace_id)
+    with get_session(database_url) as session:
+        rec = session.scalar(
+            select(WorkspaceSettingsRecord).where(WorkspaceSettingsRecord.workspace_id == ws)
+        )
+        if rec:
+            rec.account_handle = account_handle
+            rec.niche = niche
+            rec.language = language
+        else:
+            rec = WorkspaceSettingsRecord(
+                workspace_id=ws,
+                account_handle=account_handle,
+                niche=niche,
+                language=language,
+            )
+            session.add(rec)
+        session.commit()
+        session.refresh(rec)
+        return {
+            "workspace_id": rec.workspace_id,
+            "account_handle": rec.account_handle,
+            "niche": rec.niche,
+            "language": rec.language,
+        }
+
+
+def get_workspace_settings(
+    database_url: Optional[str] = None, workspace_id: Optional[str] = None
+) -> dict[str, Any]:
+    """Return saved workspace @handle and defaults, or empty defaults if unset."""
+    ws = _active_workspace(workspace_id)
+    with get_session(database_url) as session:
+        rec = session.scalar(
+            select(WorkspaceSettingsRecord).where(WorkspaceSettingsRecord.workspace_id == ws)
+        )
+        if not rec:
+            return {
+                "workspace_id": ws,
+                "account_handle": "",
+                "niche": "Creator & digital workflows",
+                "language": "English",
+            }
+        return {
+            "workspace_id": rec.workspace_id,
+            "account_handle": rec.account_handle,
+            "niche": rec.niche,
+            "language": rec.language,
+        }
+
+
+def append_chat_message(
+    role: str,
+    content: str,
+    intent: str = "",
+    metadata: Optional[dict[str, Any]] = None,
+    database_url: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+) -> dict[str, Any]:
+    """Persist a Copilot chat turn for the active workspace."""
+    ws = _active_workspace(workspace_id)
+    with get_session(database_url) as session:
+        rec = ChatMessageRecord(
+            workspace_id=ws,
+            role=role,
+            content=redact_secrets(content),
+            intent=intent,
+            metadata_json=json.dumps(metadata or {}),
+        )
+        session.add(rec)
+        session.commit()
+        session.refresh(rec)
+        return {
+            "id": rec.id,
+            "role": rec.role,
+            "content": rec.content,
+            "intent": rec.intent,
+            "metadata": json.loads(rec.metadata_json or "{}"),
+            "created_at": rec.created_at.isoformat() if rec.created_at else None,
+        }
+
+
+def list_chat_messages(
+    limit: int = 50, database_url: Optional[str] = None, workspace_id: Optional[str] = None
+) -> list[dict[str, Any]]:
+    """List Copilot chat history for the active workspace chronologically."""
+    ws = _active_workspace(workspace_id)
+    with get_session(database_url) as session:
+        rows = session.scalars(
+            select(ChatMessageRecord)
+            .where(ChatMessageRecord.workspace_id == ws)
+            .order_by(ChatMessageRecord.id.asc())
+            .limit(limit)
+        ).all()
+        return [
+            {
+                "id": r.id,
+                "role": r.role,
+                "content": r.content,
+                "intent": r.intent,
+                "metadata": json.loads(r.metadata_json or "{}"),
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+            }
+            for r in rows
+        ]
+
+
+def save_oauth_token(
+    ig_user_id: str,
+    access_token: str,
+    username: str = "",
+    database_url: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+) -> None:
+    """Encrypt and store an Instagram OAuth token per workspace."""
+    ws = _active_workspace(workspace_id)
+    encrypted = encrypt_token(access_token)
+    with get_session(database_url) as session:
+        existing = session.scalar(
+            select(OAuthTokenRecord).where(
+                OAuthTokenRecord.workspace_id == ws,
+                OAuthTokenRecord.ig_user_id == ig_user_id,
+            )
+        )
+        if existing:
+            existing.access_token = encrypted
+            if username:
+                existing.username = username
+        else:
+            session.add(
+                OAuthTokenRecord(
+                    workspace_id=ws,
+                    ig_user_id=ig_user_id,
+                    username=username,
+                    access_token=encrypted,
+                    token_type="long_lived",
+                )
+            )
+        session.commit()
+
+
+def get_oauth_token(
+    database_url: Optional[str] = None, workspace_id: Optional[str] = None
+) -> Optional[dict[str, str]]:
+    """Retrieve and decrypt the latest stored OAuth token for the active workspace."""
+    ws = _active_workspace(workspace_id)
+    with get_session(database_url) as session:
+        rec = session.scalar(
+            select(OAuthTokenRecord)
+            .where(OAuthTokenRecord.workspace_id == ws)
+            .order_by(OAuthTokenRecord.id.desc())
+            .limit(1)
+        )
+        if not rec:
+            return None
+        return {
+            "ig_user_id": rec.ig_user_id,
+            "username": rec.username,
+            "access_token": decrypt_token(rec.access_token),
+        }

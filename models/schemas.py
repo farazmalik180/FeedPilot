@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Literal, Optional
+import re
+from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -325,3 +326,79 @@ class FlowRunSummary(BaseModel):
     total_tokens: int = 0
     estimated_cost_usd: float = 0.0
     steps: list[AgentStepTrace] = Field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Workspace Profile & Conversational Copilot Schemas
+# ---------------------------------------------------------------------------
+_HANDLE_RE = re.compile(r"^@?[A-Za-z0-9._]{1,30}$")
+
+
+def normalize_instagram_handle(raw: str) -> str:
+    """Validate and normalize an Instagram handle to '@username'."""
+    val = raw.strip()
+    if not val:
+        return ""
+    if not _HANDLE_RE.match(val):
+        raise ValueError(
+            "Instagram handle must be 1-30 characters using letters, numbers, dots, or underscores."
+        )
+    return val if val.startswith("@") else f"@{val}"
+
+
+class WorkspaceProfileUpdate(BaseModel):
+    """User-supplied Instagram handle and preferences saved per workspace."""
+
+    account_handle: str = Field(..., min_length=1, max_length=32)
+    niche: str = Field(default="Creator & digital workflows", max_length=200)
+    language: str = Field(default="English", max_length=40)
+
+    @field_validator("account_handle")
+    @classmethod
+    def validate_handle(cls, v: str) -> str:
+        return normalize_instagram_handle(v)
+
+
+class ChatRequest(BaseModel):
+    """Conversational turn from the Copilot Chat UI."""
+
+    message: str = Field(..., min_length=1, max_length=4000)
+    image_paths: list[str] = Field(default_factory=list)
+    aspect_ratio: AspectRatio = AspectRatio.PORTRAIT
+    is_sponsored: Optional[bool] = None
+
+
+class ChatIntentClassification(BaseModel):
+    """Structured intent routing output for ChatCopilotFlow."""
+
+    intent: Literal[
+        "onboarding",
+        "create_post",
+        "engage_comments",
+        "weekly_report",
+        "publish_blocked_hitl",
+        "strategy_qa",
+    ]
+    account_handle: Optional[str] = None
+    niche: Optional[str] = None
+    topic: Optional[str] = None
+    goal: str = "earn saves and meaningful comments"
+    post_format: Literal["single_image", "carousel"] = "single_image"
+    is_sponsored: bool = False
+    sponsored_partner: Optional[str] = None
+    overlay_text: Optional[str] = None
+    assistant_reply: str = Field(..., min_length=5)
+
+
+class ChatTurnResponse(BaseModel):
+    """Structured response returned to the Copilot Chat UI."""
+
+    run_id: str
+    intent: str
+    assistant_reply: str
+    requires_hitl_approval: bool = False
+    post: Optional[dict[str, Any]] = None
+    brand_profile: Optional[dict[str, Any]] = None
+    comments_triaged: Optional[int] = None
+    flagged_comments: Optional[int] = None
+    report: Optional[dict[str, Any]] = None

@@ -15,21 +15,26 @@ from models.schemas import (
     HashtagSetOutput,
     WeeklyReportOutput,
 )
+from tools.crypto import redact_secrets
 from tools.llm_provider import get_llm, get_trace_context
+from tools.runtime_context import get_runtime_config
 
 
 def record_agent_step(step_output: Any) -> None:
     """Module-level CrewAI step_callback that persists agent step telemetry."""
     run_id, flow_name = get_trace_context()
     cfg = get_settings()
-    summary = str(step_output)[:240]
+    rt = get_runtime_config()
+    eff_key = rt.groq_api_key or cfg.groq_api_key
+    eff_dry = rt.dry_run if rt.dry_run is not None else cfg.feedpilot_dry_run
+    summary = redact_secrets(str(step_output)[:240])
     trace = AgentStepTrace(
         run_id=run_id,
         flow_name=flow_name,
         agent_name=getattr(step_output, "agent", "CrewAgent") or "CrewAgent",
         step_name="agent_step",
-        model=cfg.groq_model,
-        status="dry_run" if cfg.feedpilot_dry_run and not cfg.groq_api_key else "success",
+        model=rt.groq_model or cfg.groq_model,
+        status="dry_run" if eff_dry and not eff_key else "success",
         details=summary,
     )
     try:

@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from config import Settings, get_settings
 from models.db import save_trace
 from models.schemas import AgentStepTrace
+from tools.crypto import redact_secrets
 from tools.runtime_context import get_runtime_config
 
 # Suppress noisy litellm telemetry/debug logs
@@ -443,7 +444,7 @@ class GroqCrewLLM(BaseLLM):
             total_tokens=total,
             estimated_cost_usd=cost,
             latency_ms=latency_ms,
-            details=details,
+            details=redact_secrets(details),
         )
         try:
             save_trace(trace, database_url=self._settings.database_url)
@@ -472,7 +473,13 @@ def _maybe_parse_response_model(
     try:
         return response_model.model_validate_json(cleaned)
     except Exception:
-        return text
+        try:
+            from json_repair import repair_json
+
+            repaired = repair_json(cleaned)
+            return response_model.model_validate_json(repaired)
+        except Exception:
+            return text
 
 
 def _dry_run_generate(

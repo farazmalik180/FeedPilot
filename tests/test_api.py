@@ -117,6 +117,7 @@ def test_streamlit_app_renders_cleanly(monkeypatch) -> None:
                 data = {
                     "status": "ok",
                     "workspace_id": "ws_test",
+                    "account_handle": "@test",
                     "dry_run": True,
                     "groq_configured": False,
                     "groq_model": "groq/llama-3.3-70b-versatile",
@@ -124,6 +125,15 @@ def test_streamlit_app_renders_cleanly(monkeypatch) -> None:
                     "media_host_backend": "local",
                     "language": "English",
                 }
+            elif url.endswith("/workspace/profile"):
+                data = {
+                    "workspace_id": "ws_test",
+                    "account_handle": "@test",
+                    "niche": "AI",
+                    "language": "English",
+                }
+            elif url.endswith("/chat/history"):
+                data = {"messages": []}
             else:
                 data = {"posts": [], "comments": [], "reports": [], "runs": [], "steps": []}
             return SimpleNamespace(json=lambda: data, raise_for_status=lambda: None)

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import uuid
 from typing import Optional
 from crewai import Crew, Process
 from crewai.flow.flow import Flow, listen, router, start
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from agents.publisher import create_publish_task, create_publisher_agent
 from config import get_settings
@@ -43,6 +45,18 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
                 self.state.approval_ok = False
                 self.state.block_reason = f"Post #{self.state.post_id} not found."
                 return False
+            if rec.status == PostStatus.PUBLISHED.value and rec.ig_media_id:
+                # Idempotent guard: already published, never double-post to Instagram.
+                self.state.approval_ok = True
+                self.state.result = PublishResultOutput(
+                    post_id=rec.id,
+                    status=PostStatus.PUBLISHED,
+                    dry_run=cfg.feedpilot_dry_run,
+                    ig_media_id=rec.ig_media_id,
+                    published_urls=json.loads(rec.public_urls_json or "[]"),
+                    attempts=1,
+                )
+                return True
             if not rec.human_approved or rec.status not in (
                 PostStatus.APPROVED.value,
                 PostStatus.SCHEDULED.value,
@@ -58,8 +72,16 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
 
     @router(verify_human_approval)
     def route_gate(self) -> str:
-        """Route to publish or hard block."""
+        """Route to publish, already-published idempotent exit, or hard block."""
+        if self.state.result is not None and self.state.result.status == PostStatus.PUBLISHED:
+            return "already_published"
         return "approved_for_publish" if self.state.approval_ok else "blocked_hitl"
+
+    @listen("already_published")
+    def handle_already_published(self) -> PublishResultOutput:
+        """Return existing published result without re-posting."""
+        assert self.state.result is not None
+        return self.state.result
 
     @listen("blocked_hitl")
     def handle_blocked(self) -> PublishResultOutput:
@@ -168,3 +190,33 @@ def run_approve_publish_flow(post_id: int) -> ApprovePublishState:
     flow = ApprovePublishFlow(initial_state=ApprovePublishState(post_id=post_id))
     flow.kickoff()
     return flow.state
+
+
+def run_due_scheduled_posts() -> list[PublishResultOutput]:
+    """Publish all human-approved SCHEDULED posts in the active workspace whose time has arrived."""
+    cfg = get_settings()
+    ws = get_runtime_config().workspace_id
+    now = datetime.now(timezone.utc)
+    due_ids: list[int] = []
+    with get_session(cfg.database_url) as session:
+        rows = session.scalars(
+            select(PostRecord).where(
+                PostRecord.workspace_id == ws,
+                PostRecord.status == PostStatus.SCHEDULED.value,
+                PostRecord.human_approved.is_(True),
+            )
+        ).all()
+        for r in rows:
+            sched = r.scheduled_for
+            if sched is None:
+                due_ids.append(r.id)
+            else:
+                sched_utc = sched if sched.tzinfo else sched.replace(tzinfo=timezone.utc)
+                if sched_utc <= now:
+                    due_ids.append(r.id)
+    results: list[PublishResultOutput] = []
+    for pid in due_ids:
+        st = run_approve_publish_flow(pid)
+        if st.result:
+            results.append(st.result)
+    return results

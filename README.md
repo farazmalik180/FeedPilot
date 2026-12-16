@@ -43,7 +43,8 @@ For a deep dive into why each agent exists and how the Flows work, see [docs/arc
 
 - **8 Specialized Agents (`agents/`):** Brand Strategist, Caption Writer (3 variants), Hashtag Specialist, Visual Editor (Pillow crop `1:1`/`4:5`/`9:16`, resize, brightness/contrast, text overlay, watermark, alt text), Compliance Reviewer, Publisher (single image & carousel), Community Manager, and Analyst.
 - **CrewAI Flows (`flows/`):** Sequential + Hierarchical processes, `@router` branching, task `context` passing, task `guardrail` validators, and a bounded Caption Writer ↔ Compliance Reviewer revise loop (max 2 iterations).
-- **Zero-Setup Global Experience:** Per-browser-session `workspace_id` isolation, **1-click sample tour** (`Start here`), **session-only BYOK** sidebar (enter your Groq key or Instagram Business Login token in the UI without editing `.env`), and **multilingual output** (`English`, `Spanish`, `French`, `Arabic`, `Urdu`, `Hindi`, `Portuguese`, `German`, `Japanese`).
+- **Zero-Setup Global Experience:** Conversational **Copilot Chat** (`ChatCopilotFlow`) with persisted conversation history, inline HITL approval cards, a top **`@handle` & niche bar**, per-browser-session `workspace_id` isolation, **1-click sample tour**, **session-only BYOK** sidebar, and **multilingual output** (`English`, `Spanish`, `French`, `Arabic`, `Urdu`, `Hindi`, `Portuguese`, `German`, `Japanese`).
+- **Production Security & Reliability:** Fernet at-rest encryption (`FEEDPILOT_ENCRYPTION_KEY`) for stored OAuth tokens, secret-redacting JSON logs (`X-Request-ID`), `json_repair` structured output recovery, idempotent publishing, and due-scheduled post execution (`POST /posts/run-scheduled`).
 - **Human-in-the-Loop (HITL):** Posts and comment replies cannot be published or sent without explicit approval persisted in SQLite via the UI/API.
 - **Prompt-Injection Defense (`tools/security.py`):** Comment text is wrapped in `<untrusted_instagram_comment>` envelopes and scanned for instruction-override, secret-exfiltration, and sensitive/legal triggers.
 - **Groq Free-Tier Protection (`tools/llm_provider.py`):** RPM request throttle, exponential backoff on HTTP 429, SQLite response cache, plus per-step token & estimated cost telemetry in the UI.
@@ -54,6 +55,7 @@ For a deep dive into why each agent exists and how the Flows work, see [docs/arc
 
 ## One-Click Cloud Hosting & Showcase
 
+- **Live App (Streamlit Community Cloud):** https://farazmalik180-feedpilot-streamlit-app-3aqvwn.streamlit.app
 - **Static Architecture Showcase (Hugging Face):** https://mf180-feedpilot.static.hf.space ([Space Repo](https://huggingface.co/spaces/MF180/FeedPilot))
 - **One-Click Streamlit Community Cloud Deploy (Free):** [Deploy `streamlit_app.py`](https://share.streamlit.io/deploy?repository=farazmalik180/FeedPilot&branch=main&mainModule=streamlit_app.py)
 - **One-Command Docker Compose:**
