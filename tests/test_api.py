@@ -112,15 +112,17 @@ def test_streamlit_app_renders_cleanly(monkeypatch) -> None:
         def __exit__(self, *args):
             return False
 
-        def get(self, url: str, params=None):
+        def get(self, url: str, params=None, headers=None):
             if url.endswith("/health"):
                 data = {
                     "status": "ok",
+                    "workspace_id": "ws_test",
                     "dry_run": True,
                     "groq_configured": False,
                     "groq_model": "groq/llama-3.3-70b-versatile",
                     "instagram_configured": False,
                     "media_host_backend": "local",
+                    "language": "English",
                 }
             else:
                 data = {"posts": [], "comments": [], "reports": [], "runs": [], "steps": []}

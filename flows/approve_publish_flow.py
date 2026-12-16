@@ -16,6 +16,7 @@ from models.schemas import PostStatus, PublishResultOutput
 from tools.instagram_api import InstagramAPIError, InstagramClient
 from tools.llm_provider import get_llm, reset_trace_context, set_trace_context
 from tools.media_host import get_media_host
+from tools.runtime_context import get_runtime_config
 
 
 class ApprovePublishState(BaseModel):
@@ -35,9 +36,10 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
     def verify_human_approval(self) -> bool:
         """Check SQLite PostRecord to confirm human_approved=True and status=APPROVED."""
         cfg = get_settings()
+        ws = get_runtime_config().workspace_id
         with get_session(cfg.database_url) as session:
             rec = session.get(PostRecord, self.state.post_id)
-            if rec is None:
+            if rec is None or rec.workspace_id != ws:
                 self.state.approval_ok = False
                 self.state.block_reason = f"Post #{self.state.post_id} not found."
                 return False

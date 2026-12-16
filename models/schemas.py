@@ -59,6 +59,7 @@ class BrandProfileInput(BaseModel):
     )
     forbidden_topics: list[str] = Field(default_factory=list)
     posting_timezone: str = Field(default="UTC")
+    language: str = Field(default="English", description="Output language for strategy and calendar")
 
 
 class ContentCalendarItem(BaseModel):
@@ -100,6 +101,7 @@ class PostBriefInput(BaseModel):
     overlay_text: Optional[str] = None
     watermark_text: Optional[str] = None
     scheduled_for: Optional[datetime] = None
+    language: str = Field(default="English", description="Output language for captions and alt text")
 
 
 class CaptionVariant(BaseModel):

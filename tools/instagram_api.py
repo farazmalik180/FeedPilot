@@ -26,6 +26,7 @@ from typing import Any, Optional
 import httpx
 
 from config import Settings, get_settings
+from tools.runtime_context import get_runtime_config
 
 REQUIRED_SCOPES = [
     "instagram_business_basic",
@@ -98,7 +99,10 @@ class InstagramClient:
         http_client: Optional[httpx.Client] = None,
     ) -> None:
         self.settings = settings or get_settings()
-        self.dry_run = self.settings.feedpilot_dry_run
+        rt = get_runtime_config()
+        self.dry_run = rt.dry_run if rt.dry_run is not None else self.settings.feedpilot_dry_run
+        self._override_token = rt.instagram_access_token
+        self._override_user_id = rt.instagram_user_id
         self.version = self.settings.instagram_api_version
         self._http = http_client or httpx.Client(timeout=20.0)
         self._dry_store = DryRunStore(
@@ -489,11 +493,12 @@ class InstagramClient:
             )
 
     def _require_user_id(self) -> str:
-        if not self.settings.instagram_user_id:
+        uid = self._override_user_id or self.settings.instagram_user_id
+        if not uid:
             raise InstagramAPIError(
-                "INSTAGRAM_USER_ID is not set. Complete Business Login OAuth or set it in .env."
+                "INSTAGRAM_USER_ID is not set. Complete Business Login OAuth or set it in .env / session settings."
             )
-        return self.settings.instagram_user_id
+        return uid
 
     def _validate_public_url(self, url: str) -> None:
         if not url.startswith(("https://", "http://")) or "localhost" in url or "127.0.0.1" in url:
@@ -534,10 +539,10 @@ class InstagramClient:
         params: Optional[dict[str, Any]] = None,
         json_body: Optional[dict[str, Any]] = None,
     ) -> dict[str, Any]:
-        token = self.settings.instagram_access_token
+        token = self._override_token or self.settings.instagram_access_token
         if not token:
             raise InstagramAPIError(
-                "INSTAGRAM_ACCESS_TOKEN is missing. Connect your account or enable FEEDPILOT_DRY_RUN=true."
+                "INSTAGRAM_ACCESS_TOKEN is missing. Connect your account in session settings or enable dry-run mode."
             )
         url = f"{self.GRAPH_HOST}/{self.version}/{path.lstrip('/')}"
         query = dict(params or {})

@@ -16,6 +16,7 @@ from models.db import CommentRecord, get_session
 from models.schemas import CommentReplyDraft, CommentStatus, CommentTriageOutput
 from tools.instagram_api import InstagramClient
 from tools.llm_provider import get_llm, reset_trace_context, set_trace_context
+from tools.runtime_context import get_runtime_config
 from tools.security import SanitizedCommentResult, sanitize_untrusted_comment
 
 
@@ -71,7 +72,8 @@ class EngageFlow(Flow[EngageState]):
             # Use hierarchical process when a live Groq key is active so the manager coordinates
             # Community Manager + Compliance Reviewer; use sequential in zero-key dry-run to avoid
             # manager delegation loops against deterministic mock outputs.
-            if cfg.groq_api_key:
+            active_groq_key = get_runtime_config().groq_api_key or cfg.groq_api_key
+            if active_groq_key:
                 crew = Crew(
                     agents=[cm_agent, compliance_agent],
                     tasks=[triage_task],
@@ -132,12 +134,14 @@ class EngageFlow(Flow[EngageState]):
             )
             self.state.triage = triage
 
+            ws = get_runtime_config().workspace_id
             with get_session(cfg.database_url) as session:
                 for d in enforced_drafts:
                     raw = raw_by_id.get(d.ig_comment_id, {})
                     existing = session.scalar(
                         select(CommentRecord).where(
-                            CommentRecord.ig_comment_id == d.ig_comment_id
+                            CommentRecord.workspace_id == ws,
+                            CommentRecord.ig_comment_id == d.ig_comment_id,
                         )
                     )
                     status_val = (
@@ -157,6 +161,7 @@ class EngageFlow(Flow[EngageState]):
                     else:
                         session.add(
                             CommentRecord(
+                                workspace_id=ws,
                                 ig_comment_id=d.ig_comment_id,
                                 ig_media_id=raw.get("ig_media_id", "dry_media_001"),
                                 username=d.username,

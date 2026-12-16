@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: feedpilot
+    runtime: docker
+    plan: free
+    healthCheckPath: /
+    envVars:
+      - key: FEEDPILOT_DRY_RUN
+        value: "true"
+      - key: FEEDPILOT_EMBED_API
+        value: "true"
+      - key: API_BASE_URL
+        value: http://127.0.0.1:8000
+      - key: GROQ_API_KEY
+        sync: false

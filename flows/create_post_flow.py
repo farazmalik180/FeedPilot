@@ -25,6 +25,7 @@ from models.schemas import (
     VisualEditOutput,
 )
 from tools.llm_provider import get_llm, reset_trace_context, set_trace_context
+from tools.runtime_context import get_runtime_config
 from tools.visual_engine import (
     add_text_overlay,
     add_watermark,
@@ -275,6 +276,7 @@ class CreatePostFlow(Flow[CreatePostState]):
 
             with get_session(cfg.database_url) as session:
                 rec = PostRecord(
+                    workspace_id=get_runtime_config().workspace_id,
                     topic=self.state.brief.topic,
                     post_format=self.state.brief.post_format,
                     status=stage_status,

@@ -8,10 +8,10 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import FastAPI, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from config import get_settings
 from flows.approve_publish_flow import run_approve_publish_flow
@@ -20,9 +20,12 @@ from flows.engage_flow import run_engage_flow
 from flows.onboarding_flow import run_onboarding_flow
 from flows.weekly_report_flow import run_weekly_report_flow
 from models.db import (
+    BrandProfileRecord,
     CommentRecord,
     OAuthTokenRecord,
     PostRecord,
+    TraceRecord,
+    WeeklyReportRecord,
     get_latest_brand_profile,
     get_session,
     init_db,
@@ -30,12 +33,20 @@ from models.db import (
     list_weekly_reports,
 )
 from models.schemas import (
+    AspectRatio,
     BrandProfileInput,
     CommentStatus,
     PostBriefInput,
     PostStatus,
 )
 from tools.instagram_api import InstagramAPIError, InstagramClient
+from tools.runtime_context import (
+    RuntimeConfig,
+    get_runtime_config,
+    reset_runtime_config,
+    sanitize_workspace_id,
+    set_runtime_config,
+)
 
 
 @asynccontextmanager
@@ -48,10 +59,34 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title="FeedPilot API",
-    version="0.1.0",
+    version="0.2.0",
     description="Multi-agent AI Instagram manager powered by CrewAI Flows, Groq, and Official Instagram API.",
     lifespan=lifespan,
 )
+
+
+@app.middleware("http")
+async def bind_runtime_context_middleware(request: Request, call_next):
+    """Bind per-user workspace isolation and session BYOK overrides from headers."""
+    dry_hdr = request.headers.get("X-Dry-Run")
+    dry_override: Optional[bool] = None
+    if dry_hdr is not None and dry_hdr.strip() != "":
+        dry_override = dry_hdr.strip().lower() in ("1", "true", "yes")
+
+    rt = RuntimeConfig(
+        workspace_id=sanitize_workspace_id(request.headers.get("X-Workspace-ID")),
+        groq_api_key=request.headers.get("X-Groq-Api-Key") or None,
+        groq_model=request.headers.get("X-Groq-Model") or None,
+        dry_run=dry_override,
+        instagram_access_token=request.headers.get("X-IG-Access-Token") or None,
+        instagram_user_id=request.headers.get("X-IG-User-ID") or None,
+        language=request.headers.get("X-Output-Language") or "English",
+    )
+    token = set_runtime_config(rt)
+    try:
+        return await call_next(request)
+    finally:
+        reset_runtime_config(token)
 
 
 class ApprovePostBody(BaseModel):
@@ -87,9 +122,18 @@ class WeeklyReportRequestBody(BaseModel):
     period_label: str = "Last 7 Days"
 
 
+class QuickstartBody(BaseModel):
+    """Optional language/niche customization for the 1-click sample tour."""
+
+    language: str = "English"
+    niche: str = "AI tools & creator productivity"
+    account_handle: str = "@creator_demo"
+
+
 def _serialize_post(rec: PostRecord) -> dict[str, Any]:
     return {
         "id": rec.id,
+        "workspace_id": rec.workspace_id,
         "topic": rec.topic,
         "post_format": rec.post_format,
         "status": rec.status,
@@ -117,14 +161,23 @@ def _serialize_post(rec: PostRecord) -> dict[str, Any]:
 def health() -> dict[str, Any]:
     """Return runtime status and configuration flags (never exposing secrets)."""
     cfg = get_settings()
+    rt = get_runtime_config()
     init_db(cfg.database_url)
+    eff_dry = rt.dry_run if rt.dry_run is not None else cfg.feedpilot_dry_run
+    eff_groq = bool(rt.groq_api_key or cfg.groq_api_key)
+    eff_ig = bool(
+        (rt.instagram_access_token or cfg.instagram_access_token)
+        and (rt.instagram_user_id or cfg.instagram_user_id)
+    )
     return {
         "status": "ok",
-        "dry_run": cfg.feedpilot_dry_run,
-        "groq_configured": bool(cfg.groq_api_key),
-        "groq_model": cfg.groq_model,
-        "instagram_configured": bool(cfg.instagram_access_token and cfg.instagram_user_id),
+        "workspace_id": rt.workspace_id,
+        "dry_run": eff_dry,
+        "groq_configured": eff_groq,
+        "groq_model": rt.groq_model or cfg.groq_model,
+        "instagram_configured": eff_ig,
         "media_host_backend": cfg.media_host_backend,
+        "language": rt.language,
     }
 
 
@@ -150,6 +203,7 @@ def get_instagram_oauth_url() -> dict[str, str]:
 def instagram_oauth_callback(code: str = Query(...)) -> dict[str, Any]:
     """Handle Business Login OAuth callback and persist long-lived token."""
     cfg = get_settings()
+    ws = get_runtime_config().workspace_id
     client = InstagramClient(cfg)
     try:
         token_data = client.exchange_code_for_long_lived_token(code)
@@ -159,13 +213,17 @@ def instagram_oauth_callback(code: str = Query(...)) -> dict[str, Any]:
     ig_uid = str(token_data.get("user_id") or cfg.instagram_user_id or "me")
     with get_session(cfg.database_url) as session:
         existing = session.scalar(
-            select(OAuthTokenRecord).where(OAuthTokenRecord.ig_user_id == ig_uid)
+            select(OAuthTokenRecord).where(
+                OAuthTokenRecord.workspace_id == ws,
+                OAuthTokenRecord.ig_user_id == ig_uid,
+            )
         )
         if existing:
             existing.access_token = token_data["access_token"]
         else:
             session.add(
                 OAuthTokenRecord(
+                    workspace_id=ws,
                     ig_user_id=ig_uid,
                     access_token=token_data["access_token"],
                     token_type="long_lived",
@@ -174,10 +232,67 @@ def instagram_oauth_callback(code: str = Query(...)) -> dict[str, Any]:
         session.commit()
     return {
         "connected": True,
+        "workspace_id": ws,
         "ig_user_id": ig_uid,
         "expires_in": token_data.get("expires_in", 5184000),
-        "dry_run": token_data.get("dry_run", cfg.feedpilot_dry_run),
+        "dry_run": token_data.get("dry_run", client.dry_run),
     }
+
+
+@app.post("/demo/quickstart")
+def run_quickstart_tour(body: QuickstartBody | None = None) -> dict[str, Any]:
+    """Populate the caller's workspace with a complete 1-click guided sample."""
+    req = body or QuickstartBody()
+    onboard = run_onboarding_flow(
+        BrandProfileInput(
+            account_handle=req.account_handle,
+            niche=req.niche,
+            target_audience="Creators, solo founders, and curious learners",
+            tone_keywords=["clear", "helpful", "authentic"],
+            goals=["earn saves", "spark helpful comments"],
+            language=req.language,
+        )
+    )
+    created = run_create_post_flow(
+        PostBriefInput(
+            topic="3 simple workflows that save 5 hours every week",
+            goal="earn saves and meaningful comments",
+            post_format="single_image",
+            is_sponsored=False,
+            aspect_ratio=AspectRatio.PORTRAIT,
+            overlay_text="Save 5 Hours/Week",
+            watermark_text=req.account_handle,
+            language=req.language,
+        )
+    )
+    engage = run_engage_flow()
+    report = run_weekly_report_flow("Sample 7-Day Snapshot")
+    return {
+        "workspace_id": get_runtime_config().workspace_id,
+        "onboard_run_id": onboard.run_id,
+        "post_id": created.post_id,
+        "comments_triaged": len(engage.triage.drafts) if engage.triage else 0,
+        "report_ready": report.report is not None,
+    }
+
+
+@app.post("/workspace/reset")
+def reset_workspace() -> dict[str, Any]:
+    """Clear all records belonging exclusively to the caller's workspace."""
+    cfg = get_settings()
+    ws = get_runtime_config().workspace_id
+    with get_session(cfg.database_url) as session:
+        for model in (
+            BrandProfileRecord,
+            PostRecord,
+            CommentRecord,
+            WeeklyReportRecord,
+            TraceRecord,
+            OAuthTokenRecord,
+        ):
+            session.execute(delete(model).where(model.workspace_id == ws))
+        session.commit()
+    return {"reset": True, "workspace_id": ws}
 
 
 @app.post("/onboarding")
@@ -192,7 +307,7 @@ def run_onboarding(brand_input: BrandProfileInput) -> dict[str, Any]:
 
 @app.get("/brand-profile")
 def get_brand_profile() -> dict[str, Any]:
-    """Return latest saved BrandProfileOutput."""
+    """Return latest saved BrandProfileOutput for the active workspace."""
     profile = get_latest_brand_profile(get_settings().database_url)
     return {"brand_profile": profile.model_dump() if profile else None}
 
@@ -230,10 +345,15 @@ def create_post(brief: PostBriefInput) -> dict[str, Any]:
 
 @app.get("/posts")
 def list_posts() -> dict[str, Any]:
-    """List all staged and published posts newest-first."""
+    """List all staged and published posts for the active workspace newest-first."""
     cfg = get_settings()
+    ws = get_runtime_config().workspace_id
     with get_session(cfg.database_url) as session:
-        rows = session.scalars(select(PostRecord).order_by(PostRecord.id.desc())).all()
+        rows = session.scalars(
+            select(PostRecord)
+            .where(PostRecord.workspace_id == ws)
+            .order_by(PostRecord.id.desc())
+        ).all()
         return {"posts": [_serialize_post(r) for r in rows]}
 
 
@@ -241,9 +361,10 @@ def list_posts() -> dict[str, Any]:
 def approve_post(post_id: int, body: ApprovePostBody) -> dict[str, Any]:
     """Grant explicit human approval for a post (and optionally select/edit caption)."""
     cfg = get_settings()
+    ws = get_runtime_config().workspace_id
     with get_session(cfg.database_url) as session:
         rec = session.get(PostRecord, post_id)
-        if not rec:
+        if not rec or rec.workspace_id != ws:
             raise HTTPException(status_code=404, detail=f"Post #{post_id} not found")
 
         if body.selected_variant_index is not None:
@@ -271,9 +392,10 @@ def approve_post(post_id: int, body: ApprovePostBody) -> dict[str, Any]:
 def reject_post(post_id: int, body: RejectPostBody) -> dict[str, Any]:
     """Reject a staged post so it cannot be published."""
     cfg = get_settings()
+    ws = get_runtime_config().workspace_id
     with get_session(cfg.database_url) as session:
         rec = session.get(PostRecord, post_id)
-        if not rec:
+        if not rec or rec.workspace_id != ws:
             raise HTTPException(status_code=404, detail=f"Post #{post_id} not found")
         rec.human_approved = False
         rec.status = PostStatus.REJECTED.value
@@ -308,10 +430,15 @@ def triage_comments(body: EngageRequestBody | None = None) -> dict[str, Any]:
 
 @app.get("/comments")
 def list_comments() -> dict[str, Any]:
-    """List triaged comments and drafted replies."""
+    """List triaged comments and drafted replies for the active workspace."""
     cfg = get_settings()
+    ws = get_runtime_config().workspace_id
     with get_session(cfg.database_url) as session:
-        rows = session.scalars(select(CommentRecord).order_by(CommentRecord.id.desc())).all()
+        rows = session.scalars(
+            select(CommentRecord)
+            .where(CommentRecord.workspace_id == ws)
+            .order_by(CommentRecord.id.desc())
+        ).all()
         return {
             "comments": [
                 {
@@ -342,9 +469,10 @@ def approve_and_send_comment_reply(
 ) -> dict[str, Any]:
     """Explicitly approve and send a drafted reply to an Instagram comment."""
     cfg = get_settings()
+    ws = get_runtime_config().workspace_id
     with get_session(cfg.database_url) as session:
         rec = session.get(CommentRecord, comment_id)
-        if not rec:
+        if not rec or rec.workspace_id != ws:
             raise HTTPException(status_code=404, detail=f"Comment #{comment_id} not found")
         final_reply = (body.reply_text or rec.suggested_reply).strip()
         if not final_reply:
@@ -364,7 +492,7 @@ def approve_and_send_comment_reply(
         return {
             "sent": True,
             "ig_reply_id": rec.ig_reply_id,
-            "dry_run": res.get("dry_run", cfg.feedpilot_dry_run),
+            "dry_run": res.get("dry_run", client.dry_run),
         }
 
 
@@ -372,9 +500,10 @@ def approve_and_send_comment_reply(
 def ignore_comment(comment_id: int) -> dict[str, Any]:
     """Mark a comment as ignored without replying."""
     cfg = get_settings()
+    ws = get_runtime_config().workspace_id
     with get_session(cfg.database_url) as session:
         rec = session.get(CommentRecord, comment_id)
-        if not rec:
+        if not rec or rec.workspace_id != ws:
             raise HTTPException(status_code=404, detail=f"Comment #{comment_id} not found")
         rec.status = CommentStatus.IGNORED.value
         rec.human_approved = False
@@ -395,7 +524,7 @@ def generate_weekly_report(body: WeeklyReportRequestBody | None = None) -> dict[
 
 @app.get("/reports")
 def get_weekly_reports() -> dict[str, Any]:
-    """List saved weekly reports."""
+    """List saved weekly reports for the active workspace."""
     return {"reports": list_weekly_reports(get_settings().database_url)}
 
 
@@ -403,7 +532,7 @@ def get_weekly_reports() -> dict[str, Any]:
 def get_traces(
     run_id: Optional[str] = None, limit: int = Query(default=150, ge=1, le=500)
 ) -> dict[str, Any]:
-    """Return agent execution traces, token usage, and estimated USD cost."""
+    """Return agent execution traces, token usage, and estimated USD cost for the active workspace."""
     traces = list_traces(run_id=run_id, limit=limit, database_url=get_settings().database_url)
     total_tokens = sum(t["total_tokens"] for t in traces)
     total_cost = round(sum(t["estimated_cost_usd"] for t in traces), 6)

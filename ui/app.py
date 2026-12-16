@@ -1,8 +1,9 @@
-"""FeedPilot Streamlit Studio — human-in-the-loop multi-agent Instagram manager."""
+"""FeedPilot Streamlit Studio — global-ready AI Instagram manager with BYOK & HITL gates."""
 
 from __future__ import annotations
 
 import os
+import uuid
 from pathlib import Path
 from typing import Any
 import httpx
@@ -11,23 +12,67 @@ import streamlit as st
 
 API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
 
+LANGUAGE_OPTIONS = [
+    "English",
+    "Spanish",
+    "French",
+    "Arabic",
+    "Urdu",
+    "Hindi",
+    "Portuguese",
+    "German",
+    "Japanese",
+]
+
+GROQ_MODEL_OPTIONS = [
+    "groq/llama-3.3-70b-versatile",
+    "groq/llama-3.1-8b-instant",
+    "groq/mixtral-8x7b-32768",
+]
+
 st.set_page_config(
-    page_title="FeedPilot — Multi-agent Instagram studio",
+    page_title="FeedPilot — AI Instagram studio",
     page_icon=":material/auto_awesome:",
     layout="wide",
 )
 
+# Initialize per-visitor session state in one place
+st.session_state.setdefault("workspace_id", f"ws_{uuid.uuid4().hex[:10]}")
+st.session_state.setdefault("dry_run_mode", True)
+st.session_state.setdefault("output_language", "English")
+st.session_state.setdefault("groq_api_key", "")
+st.session_state.setdefault("groq_model", GROQ_MODEL_OPTIONS[0])
+st.session_state.setdefault("ig_access_token", "")
+st.session_state.setdefault("ig_user_id", "")
+
+
+def _session_headers() -> dict[str, str]:
+    headers: dict[str, str] = {
+        "X-Workspace-ID": str(st.session_state["workspace_id"]),
+        "X-Dry-Run": "true" if st.session_state["dry_run_mode"] else "false",
+        "X-Output-Language": str(st.session_state["output_language"]),
+    }
+    if st.session_state["groq_api_key"].strip():
+        headers["X-Groq-Api-Key"] = st.session_state["groq_api_key"].strip()
+    if st.session_state["groq_model"]:
+        headers["X-Groq-Model"] = st.session_state["groq_model"]
+    if st.session_state["ig_access_token"].strip():
+        headers["X-IG-Access-Token"] = st.session_state["ig_access_token"].strip()
+    if st.session_state["ig_user_id"].strip():
+        headers["X-IG-User-ID"] = st.session_state["ig_user_id"].strip()
+    return headers
+
 
 def _api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     with httpx.Client(timeout=60.0) as client:
-        resp = client.get(f"{API_BASE_URL}{path}", params=params)
+        resp = client.get(f"{API_BASE_URL}{path}", params=params, headers=_session_headers())
         resp.raise_for_status()
         return resp.json()
 
 
 def _api_post(path: str, json_body: dict[str, Any] | None = None) -> dict[str, Any]:
     with httpx.Client(timeout=120.0) as client:
-        resp = client.post(f"{API_BASE_URL}{path}", json=json_body)
+        resp = client.post(f"{API_BASE_URL}{path}", json=json_body, headers=_session_headers())
         resp.raise_for_status()
         return resp.json()
 
@@ -35,13 +80,89 @@ def _api_post(path: str, json_body: dict[str, Any] | None = None) -> dict[str, A
 def _api_upload(files: list[Any]) -> list[str]:
     multipart = [("files", (f.name, f.getvalue(), f.type or "image/jpeg")) for f in files]
     with httpx.Client(timeout=60.0) as client:
-        resp = client.post(f"{API_BASE_URL}/posts/upload", files=multipart)
+        resp = client.post(
+            f"{API_BASE_URL}/posts/upload", files=multipart, headers=_session_headers()
+        )
         resp.raise_for_status()
         return resp.json().get("image_paths", [])
 
 
+# ------------------------------------------------------------------
+# Sidebar: Global Setup Wizard & Session-Only BYOK
+# ------------------------------------------------------------------
+with st.sidebar:
+    st.header("Quick setup", divider="gray")
+    st.caption(
+        "Everything runs safely in dry-run sandbox by default. "
+        "Your workspace is isolated to this browser session."
+    )
+    st.text_input(
+        "Private workspace ID",
+        key="workspace_id",
+        help="Isolates your brand profile, drafts, comments, and traces from other users.",
+    )
+
+    mode_choice = st.segmented_control(
+        "Mode",
+        ["Dry-run sandbox", "Live Instagram"],
+        default="Dry-run sandbox" if st.session_state["dry_run_mode"] else "Live Instagram",
+        key="mode_toggle",
+    )
+    st.session_state["dry_run_mode"] = mode_choice != "Live Instagram"
+
+    st.selectbox(
+        "Output language",
+        options=LANGUAGE_OPTIONS,
+        key="output_language",
+        help="Language used by Brand Strategist, Caption Writer, and Community Manager.",
+    )
+
+    with st.expander("Bring your own API keys (session-only)"):
+        st.caption(
+            "Keys live only in your active browser session memory and are never stored on disk."
+        )
+        st.text_input(
+            "Groq API key (optional)",
+            type="password",
+            key="groq_api_key",
+            placeholder="gsk_...",
+            help="Free key at console.groq.com. Leave blank to use built-in dry-run responses.",
+        )
+        st.selectbox("Groq model", options=GROQ_MODEL_OPTIONS, key="groq_model")
+        st.text_input(
+            "Instagram Business Login token",
+            type="password",
+            key="ig_access_token",
+            placeholder="IGAA...",
+            help="Required only when switching Mode to Live Instagram.",
+        )
+        st.text_input(
+            "Instagram User ID",
+            key="ig_user_id",
+            placeholder="178414...",
+        )
+        st.info(
+            "Meta Business Login uses Standard Access for your own Business/Creator account; "
+            "public multi-user OAuth requires Meta App Review.",
+            title="Account access note",
+        )
+
+    with st.container(horizontal=True):
+        if st.button("New workspace", icon=":material/add_circle:", width="stretch"):
+            st.session_state["workspace_id"] = f"ws_{uuid.uuid4().hex[:10]}"
+            st.rerun()
+        if st.button("Reset data", icon=":material/delete_sweep:", width="stretch"):
+            try:
+                _api_post("/workspace/reset", {})
+                st.rerun()
+            except Exception as exc:
+                st.error(f"Reset failed: {exc}")
+
+
 st.title("FeedPilot studio")
-st.caption("Multi-agent CrewAI Instagram manager with human-in-the-loop safety gates")
+st.caption(
+    "Multi-agent CrewAI Instagram manager with safety checks, human approval gates, and zero-setup sandbox"
+)
 
 try:
     health = _api_get("/health")
@@ -50,38 +171,39 @@ except Exception as exc:
     health = {}
     backend_online = False
     st.error(
-        f"Cannot reach FastAPI backend at {API_BASE_URL}. Start it with `uvicorn api.main:app --reload`. Details: {exc}",
+        f"Cannot reach FastAPI backend at {API_BASE_URL}. Start it with `streamlit run streamlit_app.py`. Details: {exc}",
         title="Backend offline",
     )
 
 if backend_online:
     with st.container(horizontal=True):
         st.metric(
-            "Execution mode",
-            "DRY-RUN" if health.get("dry_run") else "LIVE",
+            "Mode",
+            "Dry-run sandbox" if health.get("dry_run") else "Live Instagram",
             border=True,
         )
         st.metric(
-            "LLM provider",
+            "AI engine",
             health.get("groq_model", "groq"),
-            delta="Groq key active" if health.get("groq_configured") else "Mock fallback",
+            delta="Groq key active" if health.get("groq_configured") else "Zero-key demo",
             delta_color="off",
             border=True,
         )
         st.metric(
-            "Instagram API",
-            "Connected" if health.get("instagram_configured") else "Dry-run / not linked",
+            "Language",
+            health.get("language", st.session_state["output_language"]),
             border=True,
         )
         st.metric(
-            "Media host",
-            health.get("media_host_backend", "local"),
+            "Instagram API",
+            "Connected" if health.get("instagram_configured") else "Simulated",
             border=True,
         )
 
     section = st.segmented_control(
         "Workspace section",
         [
+            "Start here",
             "Brand onboarding",
             "Create post",
             "Approval & publish",
@@ -89,14 +211,61 @@ if backend_online:
             "Weekly analytics",
             "Agent traces",
         ],
-        default="Create post",
+        default="Start here",
         key="nav_section",
     )
 
     # ------------------------------------------------------------------
+    # 0. Start Here — Guided Quickstart for Everyone
+    # ------------------------------------------------------------------
+    if section == "Start here":
+        with st.container(border=True):
+            st.subheader("Welcome to FeedPilot — test everything in one click")
+            st.markdown(
+                "1. **Try the 1-click sample tour** below to populate your private workspace with a "
+                "7-day calendar, a compliance-checked post, triaged comments (including a blocked "
+                "prompt-injection attempt), and a weekly report.\n"
+                "2. **Review & approve** in *Approval & publish* — nothing is ever sent to Instagram "
+                "without your explicit click.\n"
+                "3. **Go live anytime** by pasting your free Groq key (`console.groq.com`) and "
+                "Instagram Business Login credentials in the sidebar."
+            )
+            col_a, col_b = st.columns([2, 1])
+            sample_niche = col_a.text_input(
+                "Sample creator niche",
+                value="AI tools & visual creator workflows",
+                key="quickstart_niche",
+            )
+            sample_handle = col_b.text_input(
+                "Sample @handle",
+                value="@creator_demo",
+                key="quickstart_handle",
+            )
+            if st.button(
+                "Run 1-click sample tour",
+                type="primary",
+                icon=":material/rocket_launch:",
+            ):
+                with st.spinner("Running Brand Strategist, Caption Writer, Compliance Reviewer, Visual Editor, Community Manager, and Analyst..."):
+                    res = _api_post(
+                        "/demo/quickstart",
+                        {
+                            "language": st.session_state["output_language"],
+                            "niche": sample_niche,
+                            "account_handle": sample_handle,
+                        },
+                    )
+                    st.success(
+                        f"Sample workspace ready! Created Post #{res.get('post_id')}, "
+                        f"triaged {res.get('comments_triaged')} comments, and generated your weekly report. "
+                        "Switch to 'Approval & publish' or 'Comments' above to inspect and approve.",
+                        title="Tour complete",
+                    )
+
+    # ------------------------------------------------------------------
     # 1. Brand Onboarding
     # ------------------------------------------------------------------
-    if section == "Brand onboarding":
+    elif section == "Brand onboarding":
         st.subheader("Brand strategist & 7-day calendar")
         with st.form("onboarding_form"):
             col1, col2 = st.columns(2)
@@ -109,7 +278,9 @@ if backend_online:
             goals_raw = st.text_input("Goals (comma-separated)", value="educate audience, earn saves")
             forbidden_raw = st.text_input("Forbidden topics (comma-separated)", value="hype, clickbait")
             submitted = st.form_submit_button(
-                "Run OnboardingFlow", type="primary", icon=":material/explore:"
+                "Generate brand profile & 7-day calendar",
+                type="primary",
+                icon=":material/explore:",
             )
 
         if submitted:
@@ -121,6 +292,7 @@ if backend_online:
                     "tone_keywords": [x.strip() for x in tone_raw.split(",") if x.strip()],
                     "goals": [x.strip() for x in goals_raw.split(",") if x.strip()],
                     "forbidden_topics": [x.strip() for x in forbidden_raw.split(",") if x.strip()],
+                    "language": st.session_state["output_language"],
                 }
                 res = _api_post("/onboarding", payload)
                 st.success(f"Brand profile generated (run {res['run_id']}).")
@@ -160,7 +332,7 @@ if backend_online:
                 accept_multiple_files=True,
             )
             create_btn = st.form_submit_button(
-                "Generate draft via CreatePostFlow",
+                "Generate draft",
                 type="primary",
                 icon=":material/edit_note:",
             )
@@ -177,6 +349,7 @@ if backend_online:
                     "aspect_ratio": aspect_ratio,
                     "overlay_text": overlay_text or None,
                     "watermark_text": watermark_text or None,
+                    "language": st.session_state["output_language"],
                 }
                 res = _api_post("/posts/create", payload)
                 st.success(
@@ -191,7 +364,7 @@ if backend_online:
         st.subheader("Human-in-the-loop approval & publish queue")
         posts = _api_get("/posts").get("posts", [])
         if not posts:
-            st.info("No posts staged yet. Create a draft in 'Create post' first.")
+            st.info("No posts staged yet. Use 'Start here' for a 1-click tour or create a draft in 'Create post'.")
         for post in posts:
             pid = post["id"]
             with st.container(border=True):
@@ -297,7 +470,7 @@ if backend_online:
     # ------------------------------------------------------------------
     elif section == "Comments":
         st.subheader("Community manager queue (prompt-injection shielded)")
-        if st.button("Fetch & triage comments via EngageFlow", type="primary", icon=":material/forum:"):
+        if st.button("Fetch & triage comments", type="primary", icon=":material/forum:"):
             with st.spinner("Sanitizing comments and running hierarchical triage..."):
                 res = _api_post("/comments/triage", {})
                 triage = res.get("triage", {})
@@ -308,6 +481,8 @@ if backend_online:
                 )
 
         comments = _api_get("/comments").get("comments", [])
+        if not comments:
+            st.info("No comments triaged yet. Click 'Fetch & triage comments' above.")
         for c in comments:
             cid = c["id"]
             with st.container(border=True):
@@ -355,7 +530,7 @@ if backend_online:
     # ------------------------------------------------------------------
     elif section == "Weekly analytics":
         st.subheader("Analyst weekly report (strictly verified metrics)")
-        if st.button("Generate weekly report via WeeklyReportFlow", type="primary", icon=":material/analytics:"):
+        if st.button("Generate weekly report", type="primary", icon=":material/analytics:"):
             with st.spinner("Fetching Instagram Insights..."):
                 _api_post("/reports/weekly", {"period_label": "Last 7 Days"})
                 st.rerun()

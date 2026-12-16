@@ -1,0 +1,14 @@
+services:
+  feedpilot:
+    build: .
+    ports:
+      - "7860:7860"
+    environment:
+      - FEEDPILOT_DRY_RUN=${FEEDPILOT_DRY_RUN:-true}
+      - FEEDPILOT_EMBED_API=true
+      - API_BASE_URL=http://127.0.0.1:8000
+      - GROQ_API_KEY=${GROQ_API_KEY:-}
+      - GROQ_MODEL=${GROQ_MODEL:-groq/llama-3.3-70b-versatile}
+    volumes:
+      - ./data:/app/data
+    restart: unless-stopped

@@ -43,11 +43,24 @@ For a deep dive into why each agent exists and how the Flows work, see [docs/arc
 
 - **8 Specialized Agents (`agents/`):** Brand Strategist, Caption Writer (3 variants), Hashtag Specialist, Visual Editor (Pillow crop `1:1`/`4:5`/`9:16`, resize, brightness/contrast, text overlay, watermark, alt text), Compliance Reviewer, Publisher (single image & carousel), Community Manager, and Analyst.
 - **CrewAI Flows (`flows/`):** Sequential + Hierarchical processes, `@router` branching, task `context` passing, task `guardrail` validators, and a bounded Caption Writer ↔ Compliance Reviewer revise loop (max 2 iterations).
+- **Zero-Setup Global Experience:** Per-browser-session `workspace_id` isolation, **1-click sample tour** (`Start here`), **session-only BYOK** sidebar (enter your Groq key or Instagram Business Login token in the UI without editing `.env`), and **multilingual output** (`English`, `Spanish`, `French`, `Arabic`, `Urdu`, `Hindi`, `Portuguese`, `German`, `Japanese`).
 - **Human-in-the-Loop (HITL):** Posts and comment replies cannot be published or sent without explicit approval persisted in SQLite via the UI/API.
 - **Prompt-Injection Defense (`tools/security.py`):** Comment text is wrapped in `<untrusted_instagram_comment>` envelopes and scanned for instruction-override, secret-exfiltration, and sensitive/legal triggers.
 - **Groq Free-Tier Protection (`tools/llm_provider.py`):** RPM request throttle, exponential backoff on HTTP 429, SQLite response cache, plus per-step token & estimated cost telemetry in the UI.
 - **Official Instagram API (`tools/instagram_api.py`):** Uses `https://graph.instagram.com` with Business Login for Instagram (`instagram_business_*` scopes, Standard Access for your own Business/Creator account).
 - **Public Media Hosting (`tools/media_host.py`):** Dev mode serving `LOCAL_MEDIA_DIR` via FastAPI + HTTPS tunnel (`ngrok`/`cloudflared`) OR S3-compatible object storage (`boto3`).
+
+---
+
+## One-Click Cloud Hosting & Showcase
+
+- **Static Architecture Showcase (Hugging Face):** https://mf180-feedpilot.static.hf.space ([Space Repo](https://huggingface.co/spaces/MF180/FeedPilot))
+- **One-Click Streamlit Community Cloud Deploy (Free):** [Deploy `streamlit_app.py`](https://share.streamlit.io/deploy?repository=farazmalik180/FeedPilot&branch=main&mainModule=streamlit_app.py)
+- **One-Command Docker Compose:**
+  ```powershell
+  docker compose up --build
+  ```
+- **Render Blueprint:** Includes [`render.yaml`](render.yaml) for single-click Docker web service deployment.
 
 ---
 

@@ -1,11 +1,22 @@
-"""SQLite persistence layer using SQLAlchemy 2.0."""
+"""SQLite persistence layer using SQLAlchemy 2.0 with per-workspace isolation."""
 
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
 from typing import Any, Optional
-from sqlalchemy import Boolean, DateTime, Float, Integer, String, Text, create_engine, select
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    select,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column, sessionmaker
 
 from config import get_settings
@@ -16,6 +27,7 @@ from models.schemas import (
     PostStatus,
     WeeklyReportOutput,
 )
+from tools.runtime_context import get_runtime_config
 
 
 class Base(DeclarativeBase):
@@ -23,11 +35,12 @@ class Base(DeclarativeBase):
 
 
 class BrandProfileRecord(Base):
-    """Stored brand profile and 7-day calendar."""
+    """Stored brand profile and 7-day calendar scoped to a workspace."""
 
     __tablename__ = "brand_profiles"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
     account_handle: Mapped[str] = mapped_column(String(120), index=True)
     niche: Mapped[str] = mapped_column(String(200), default="")
     profile_json: Mapped[str] = mapped_column(Text)
@@ -42,6 +55,7 @@ class PostRecord(Base):
     __tablename__ = "posts"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
     topic: Mapped[str] = mapped_column(String(300))
     post_format: Mapped[str] = mapped_column(String(32), default="single_image")
     status: Mapped[str] = mapped_column(String(32), default=PostStatus.DRAFT.value, index=True)
@@ -72,12 +86,16 @@ class PostRecord(Base):
 
 
 class CommentRecord(Base):
-    """Stored Instagram comment and HITL-gated reply draft."""
+    """Stored Instagram comment and HITL-gated reply draft scoped to a workspace."""
 
     __tablename__ = "comments"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "ig_comment_id", name="uq_workspace_comment"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    ig_comment_id: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
+    ig_comment_id: Mapped[str] = mapped_column(String(120), index=True)
     ig_media_id: Mapped[str] = mapped_column(String(120), index=True)
     username: Mapped[str] = mapped_column(String(120))
     comment_text: Mapped[str] = mapped_column(Text)
@@ -102,6 +120,7 @@ class WeeklyReportRecord(Base):
     __tablename__ = "weekly_reports"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
     period_label: Mapped[str] = mapped_column(String(120))
     account_handle: Mapped[str] = mapped_column(String(120))
     data_source: Mapped[str] = mapped_column(String(64))
@@ -118,6 +137,7 @@ class TraceRecord(Base):
     __tablename__ = "agent_traces"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
     run_id: Mapped[str] = mapped_column(String(64), index=True)
     flow_name: Mapped[str] = mapped_column(String(64), index=True)
     agent_name: Mapped[str] = mapped_column(String(120))
@@ -136,12 +156,16 @@ class TraceRecord(Base):
 
 
 class OAuthTokenRecord(Base):
-    """Stores Business Login for Instagram user token metadata."""
+    """Stores Business Login for Instagram user token metadata per workspace."""
 
     __tablename__ = "oauth_tokens"
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "ig_user_id", name="uq_workspace_ig_user"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
-    ig_user_id: Mapped[str] = mapped_column(String(120), unique=True, index=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), default="default", index=True)
+    ig_user_id: Mapped[str] = mapped_column(String(120), index=True)
     username: Mapped[str] = mapped_column(String(120), default="")
     access_token: Mapped[str] = mapped_column(Text)
     token_type: Mapped[str] = mapped_column(String(32), default="long_lived")
@@ -155,6 +179,26 @@ _engines: dict[str, Any] = {}
 _session_factories: dict[str, sessionmaker[Session]] = {}
 
 
+def _ensure_workspace_columns(engine: Any) -> None:
+    """Safely add workspace_id column to legacy single-tenant SQLite tables if missing."""
+    tables = [
+        "brand_profiles",
+        "posts",
+        "comments",
+        "weekly_reports",
+        "agent_traces",
+        "oauth_tokens",
+    ]
+    with engine.begin() as conn:
+        for table in tables:
+            cols = conn.execute(text(f"PRAGMA table_info({table})")).fetchall()
+            col_names = {c[1] for c in cols}
+            if cols and "workspace_id" not in col_names:
+                conn.execute(
+                    text(f"ALTER TABLE {table} ADD COLUMN workspace_id VARCHAR(64) DEFAULT 'default'")
+                )
+
+
 def get_engine(database_url: Optional[str] = None):
     """Get or create SQLAlchemy engine for the configured database URL."""
     url = database_url or get_settings().database_url
@@ -162,6 +206,8 @@ def get_engine(database_url: Optional[str] = None):
         connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
         engine = create_engine(url, connect_args=connect_args, future=True)
         Base.metadata.create_all(engine)
+        if url.startswith("sqlite"):
+            _ensure_workspace_columns(engine)
         _engines[url] = engine
         _session_factories[url] = sessionmaker(bind=engine, expire_on_commit=False)
     return _engines[url]
@@ -187,12 +233,21 @@ def dispose_engines() -> None:
     _session_factories.clear()
 
 
+def _active_workspace(workspace_id: Optional[str]) -> str:
+    return workspace_id or get_runtime_config().workspace_id or "default"
+
+
 def save_brand_profile(
-    profile: BrandProfileOutput, niche: str = "", database_url: Optional[str] = None
+    profile: BrandProfileOutput,
+    niche: str = "",
+    database_url: Optional[str] = None,
+    workspace_id: Optional[str] = None,
 ) -> BrandProfileRecord:
-    """Persist a generated BrandProfileOutput."""
+    """Persist a generated BrandProfileOutput for the active workspace."""
+    ws = _active_workspace(workspace_id)
     with get_session(database_url) as session:
         rec = BrandProfileRecord(
+            workspace_id=ws,
             account_handle=profile.account_handle,
             niche=niche,
             profile_json=profile.model_dump_json(),
@@ -203,20 +258,34 @@ def save_brand_profile(
         return rec
 
 
-def get_latest_brand_profile(database_url: Optional[str] = None) -> Optional[BrandProfileOutput]:
-    """Return the most recently created brand profile, if any."""
+def get_latest_brand_profile(
+    database_url: Optional[str] = None, workspace_id: Optional[str] = None
+) -> Optional[BrandProfileOutput]:
+    """Return the most recently created brand profile for the active workspace."""
+    ws = _active_workspace(workspace_id)
     with get_session(database_url) as session:
-        stmt = select(BrandProfileRecord).order_by(BrandProfileRecord.id.desc()).limit(1)
+        stmt = (
+            select(BrandProfileRecord)
+            .where(BrandProfileRecord.workspace_id == ws)
+            .order_by(BrandProfileRecord.id.desc())
+            .limit(1)
+        )
         rec = session.scalar(stmt)
         if not rec:
             return None
         return BrandProfileOutput.model_validate_json(rec.profile_json)
 
 
-def save_trace(trace: AgentStepTrace, database_url: Optional[str] = None) -> TraceRecord:
-    """Persist an agent step trace."""
+def save_trace(
+    trace: AgentStepTrace,
+    database_url: Optional[str] = None,
+    workspace_id: Optional[str] = None,
+) -> TraceRecord:
+    """Persist an agent step trace for the active workspace."""
+    ws = _active_workspace(workspace_id)
     with get_session(database_url) as session:
         rec = TraceRecord(
+            workspace_id=ws,
             run_id=trace.run_id,
             flow_name=trace.flow_name,
             agent_name=trace.agent_name,
@@ -237,21 +306,32 @@ def save_trace(trace: AgentStepTrace, database_url: Optional[str] = None) -> Tra
 
 
 def list_traces(
-    run_id: Optional[str] = None, limit: int = 100, database_url: Optional[str] = None
+    run_id: Optional[str] = None,
+    limit: int = 100,
+    database_url: Optional[str] = None,
+    workspace_id: Optional[str] = None,
 ) -> list[dict[str, Any]]:
-    """List recorded traces optionally filtered by run_id."""
+    """List recorded traces for the active workspace, optionally filtered by run_id."""
+    ws = _active_workspace(workspace_id)
     with get_session(database_url) as session:
-        stmt = select(TraceRecord).order_by(TraceRecord.id.desc()).limit(limit)
         if run_id:
             stmt = (
                 select(TraceRecord)
-                .where(TraceRecord.run_id == run_id)
+                .where(TraceRecord.workspace_id == ws, TraceRecord.run_id == run_id)
                 .order_by(TraceRecord.id.asc())
+            )
+        else:
+            stmt = (
+                select(TraceRecord)
+                .where(TraceRecord.workspace_id == ws)
+                .order_by(TraceRecord.id.desc())
+                .limit(limit)
             )
         rows = session.scalars(stmt).all()
         return [
             {
                 "id": r.id,
+                "workspace_id": r.workspace_id,
                 "run_id": r.run_id,
                 "flow_name": r.flow_name,
                 "agent_name": r.agent_name,
@@ -271,11 +351,16 @@ def list_traces(
 
 
 def save_weekly_report(
-    report: WeeklyReportOutput, run_id: str = "", database_url: Optional[str] = None
+    report: WeeklyReportOutput,
+    run_id: str = "",
+    database_url: Optional[str] = None,
+    workspace_id: Optional[str] = None,
 ) -> WeeklyReportRecord:
-    """Persist a generated WeeklyReportOutput."""
+    """Persist a generated WeeklyReportOutput for the active workspace."""
+    ws = _active_workspace(workspace_id)
     with get_session(database_url) as session:
         rec = WeeklyReportRecord(
+            workspace_id=ws,
             period_label=report.period_label,
             account_handle=report.account_handle,
             data_source=report.data_source,
@@ -288,16 +373,22 @@ def save_weekly_report(
         return rec
 
 
-def list_weekly_reports(database_url: Optional[str] = None) -> list[dict[str, Any]]:
-    """Return all saved weekly reports newest-first."""
+def list_weekly_reports(
+    database_url: Optional[str] = None, workspace_id: Optional[str] = None
+) -> list[dict[str, Any]]:
+    """Return all saved weekly reports for the active workspace newest-first."""
+    ws = _active_workspace(workspace_id)
     with get_session(database_url) as session:
         rows = session.scalars(
-            select(WeeklyReportRecord).order_by(WeeklyReportRecord.id.desc())
+            select(WeeklyReportRecord)
+            .where(WeeklyReportRecord.workspace_id == ws)
+            .order_by(WeeklyReportRecord.id.desc())
         ).all()
         out = []
         for r in rows:
             data = json.loads(r.report_json)
             data["id"] = r.id
+            data["workspace_id"] = r.workspace_id
             data["run_id"] = r.run_id
             data["created_at"] = r.created_at.isoformat() if r.created_at else None
             out.append(data)

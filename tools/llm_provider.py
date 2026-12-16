@@ -30,6 +30,7 @@ from pydantic import BaseModel
 from config import Settings, get_settings
 from models.db import save_trace
 from models.schemas import AgentStepTrace
+from tools.runtime_context import get_runtime_config
 
 # Suppress noisy litellm telemetry/debug logs
 litellm.telemetry = False
@@ -267,14 +268,20 @@ class GroqCrewLLM(BaseLLM):
         start_ts = time.perf_counter()
         norm_messages = _normalize_messages(messages)
         run_id, flow_name = get_trace_context()
+        rt = get_runtime_config()
+        effective_api_key = rt.groq_api_key if rt.groq_api_key is not None else self._settings.groq_api_key
+        effective_model = rt.groq_model or self.model
+        effective_dry_run = (
+            rt.dry_run if rt.dry_run is not None else self._settings.feedpilot_dry_run
+        )
         agent_name = getattr(from_agent, "role", None) or "FeedPilotAgent"
         step_name = (getattr(from_task, "description", None) or "llm_call")[:60]
 
         # 1. Dry-run fallback when GROQ_API_KEY is unset
-        if not self._settings.groq_api_key:
-            if not self._settings.feedpilot_dry_run:
+        if not effective_api_key:
+            if not effective_dry_run:
                 raise RuntimeError(
-                    "GROQ_API_KEY is not set in .env and FEEDPILOT_DRY_RUN is false."
+                    "GROQ_API_KEY is not set in .env or session settings and dry_run is disabled."
                 )
             text = _dry_run_generate(
                 norm_messages=norm_messages,
@@ -287,14 +294,14 @@ class GroqCrewLLM(BaseLLM):
             c_tok = max(20, len(text) // 4)
             latency = int((time.perf_counter() - start_ts) * 1000)
             self._record_trace(
-                run_id, flow_name, agent_name, step_name, "dry_run", p_tok, c_tok, latency, "dry_run_mock"
+                run_id, flow_name, agent_name, step_name, "dry_run", p_tok, c_tok, latency, "dry_run_mock", model_override=effective_model
             )
             return _maybe_parse_response_model(text, response_model)
 
         # 2. Check cache (only when not executing multi-step live tool loops)
         resp_model_name = response_model.__name__ if response_model else ""
         cache_key = SQLiteResponseCache.make_key(
-            self.model, norm_messages, resp_model_name, float(self.temperature or 0.2)
+            effective_model, norm_messages, resp_model_name, float(self.temperature or 0.2)
         )
         if self._settings.groq_cache_enabled and not tools:
             cached = self._cache.get(cache_key)
@@ -310,6 +317,7 @@ class GroqCrewLLM(BaseLLM):
                     cached.completion_tokens,
                     latency,
                     "cache_hit",
+                    model_override=effective_model,
                 )
                 return _maybe_parse_response_model(cached.text, response_model)
 
@@ -335,9 +343,9 @@ class GroqCrewLLM(BaseLLM):
         for _ in range(max_tool_hops):
             self._throttle.acquire()
             kwargs: dict[str, Any] = {
-                "model": self.model,
+                "model": effective_model,
                 "messages": working_messages,
-                "api_key": self._settings.groq_api_key,
+                "api_key": effective_api_key,
                 "temperature": self.temperature if self.temperature is not None else 0.2,
             }
             if tools:
@@ -386,7 +394,7 @@ class GroqCrewLLM(BaseLLM):
         if self._settings.groq_cache_enabled and not tools and final_text:
             self._cache.set(
                 cache_key,
-                self.model,
+                effective_model,
                 final_text,
                 total_prompt_tokens,
                 total_completion_tokens,
@@ -403,6 +411,7 @@ class GroqCrewLLM(BaseLLM):
             total_completion_tokens,
             latency,
             "groq_litellm",
+            model_override=effective_model,
         )
         return _maybe_parse_response_model(final_text, response_model)
 
@@ -417,15 +426,17 @@ class GroqCrewLLM(BaseLLM):
         completion_tokens: int,
         latency_ms: int,
         details: str,
+        model_override: Optional[str] = None,
     ) -> None:
+        used_model = model_override or self.model
         total = prompt_tokens + completion_tokens
-        cost = estimate_cost_usd(self.model, prompt_tokens, completion_tokens)
+        cost = estimate_cost_usd(used_model, prompt_tokens, completion_tokens)
         trace = AgentStepTrace(
             run_id=run_id,
             flow_name=flow_name,
             agent_name=agent_name,
             step_name=step_name,
-            model=self.model,
+            model=used_model,
             status=status,  # type: ignore[arg-type]
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -444,7 +455,9 @@ class GroqCrewLLM(BaseLLM):
 def get_llm(model: Optional[str] = None, temperature: float = 0.2) -> GroqCrewLLM:
     """Factory returning a configured GroqCrewLLM instance."""
     settings = get_settings()
-    return GroqCrewLLM(model=model or settings.groq_model, settings=settings, temperature=temperature)
+    rt = get_runtime_config()
+    chosen_model = model or rt.groq_model or settings.groq_model
+    return GroqCrewLLM(model=chosen_model, settings=settings, temperature=temperature)
 
 
 def _maybe_parse_response_model(

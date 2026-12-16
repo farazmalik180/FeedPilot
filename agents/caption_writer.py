@@ -7,6 +7,7 @@ from crewai import Agent, Task
 
 from agents.base import build_agent, guardrail_caption_variants
 from models.schemas import BrandProfileOutput, CaptionSetOutput, PostBriefInput
+from tools.runtime_context import get_runtime_config
 
 
 def create_caption_writer_agent(llm=None) -> Agent:
@@ -35,6 +36,7 @@ def create_caption_task(
     revision_feedback: Optional[str] = None,
 ) -> Task:
     """Build the CrewAI Task that generates 3 caption variants."""
+    lang = brief.language or get_runtime_config().language or "English"
     voice_ctx = (
         f"Brand Voice: {', '.join(brand_profile.voice_guidelines)}\n"
         f"Avoid: {', '.join(brand_profile.avoid_list)}\n"
@@ -55,11 +57,13 @@ def create_caption_task(
     return Task(
         description=(
             f"Topic: {brief.topic}\n"
+            f"Target Output Language: {lang}\n"
             f"Goal: {brief.goal}\n"
             f"Format: {brief.post_format}\n"
             f"{sponsored_line}"
             f"{voice_ctx}"
             f"{revision_block}\n"
+            f"Write all hooks, bodies, CTAs, and full_captions naturally in {lang}. "
             "Generate exactly 3 variants labeled 'short_punchy', 'storytelling', and 'educational'. "
             "Keep every full_caption under 2200 characters."
         ),
