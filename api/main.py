@@ -214,6 +214,7 @@ def health() -> dict[str, Any]:
     ws_profile = get_workspace_settings(cfg.database_url, rt.workspace_id)
     return {
         "status": "ok",
+        "api_version": app.version,
         "workspace_id": rt.workspace_id,
         "account_handle": ws_profile.get("account_handle", ""),
         "dry_run": eff_dry,

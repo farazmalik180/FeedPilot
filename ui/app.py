@@ -10,7 +10,9 @@ import httpx
 import pandas as pd
 import streamlit as st
 
-API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
+def _api_base_url() -> str:
+    return os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
+
 
 LANGUAGE_OPTIONS = [
     "English",
@@ -66,14 +68,21 @@ def _session_headers() -> dict[str, str]:
 
 def _api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     with httpx.Client(timeout=60.0) as client:
-        resp = client.get(f"{API_BASE_URL}{path}", params=params, headers=_session_headers())
+        resp = client.get(f"{_api_base_url()}{path}", params=params, headers=_session_headers())
         resp.raise_for_status()
         return resp.json()
 
 
+def _safe_api_get(path: str, default: dict[str, Any]) -> dict[str, Any]:
+    try:
+        return _api_get(path)
+    except Exception:
+        return default
+
+
 def _api_post(path: str, json_body: dict[str, Any] | None = None) -> dict[str, Any]:
     with httpx.Client(timeout=120.0) as client:
-        resp = client.post(f"{API_BASE_URL}{path}", json=json_body, headers=_session_headers())
+        resp = client.post(f"{_api_base_url()}{path}", json=json_body, headers=_session_headers())
         resp.raise_for_status()
         return resp.json()
 
@@ -82,7 +91,7 @@ def _api_upload(files: list[Any]) -> list[str]:
     multipart = [("files", (f.name, f.getvalue(), f.type or "image/jpeg")) for f in files]
     with httpx.Client(timeout=60.0) as client:
         resp = client.post(
-            f"{API_BASE_URL}/posts/upload", files=multipart, headers=_session_headers()
+            f"{_api_base_url()}/posts/upload", files=multipart, headers=_session_headers()
         )
         resp.raise_for_status()
         return resp.json().get("image_paths", [])
@@ -292,7 +301,7 @@ except Exception as exc:
     health = {}
     backend_online = False
     st.error(
-        f"Cannot reach FastAPI backend at {API_BASE_URL}. Start it with `streamlit run streamlit_app.py`. Details: {exc}",
+        f"Cannot reach FastAPI backend at {_api_base_url()}. Start it with `streamlit run streamlit_app.py`. Details: {exc}",
         title="Backend offline",
     )
 
@@ -344,7 +353,7 @@ if backend_online:
     # 0. Copilot Chat + @handle Setup Bar + Inline HITL Action Card
     # ------------------------------------------------------------------
     if section == "Copilot chat":
-        ws_prof = _api_get("/workspace/profile")
+        ws_prof = _safe_api_get("/workspace/profile", {"account_handle": "", "niche": "Creator & digital workflows"})
         with st.container(border=True):
             st.markdown("**Your Instagram identity**")
             with st.form("handle_bar_form", border=False):
@@ -408,7 +417,7 @@ if backend_online:
         chat_col, preview_col = st.columns([3, 2])
 
         with chat_col:
-            history = _api_get("/chat/history").get("messages", [])
+            history = _safe_api_get("/chat/history", {"messages": []}).get("messages", [])
             if not history:
                 with st.chat_message("assistant"):
                     st.markdown(
@@ -442,22 +451,25 @@ if backend_online:
                     st.markdown(active_prompt)
                 with st.chat_message("assistant"):
                     with st.spinner("FeedPilot agents are working..."):
-                        uploaded_paths = _api_upload(chat_uploads) if chat_uploads else []
-                        res = _api_post(
-                            "/chat",
-                            {
-                                "message": active_prompt,
-                                "image_paths": uploaded_paths,
-                                "aspect_ratio": chat_ratio,
-                                "is_sponsored": True if chat_sponsored else None,
-                            },
-                        )
-                        st.markdown(res.get("assistant_reply", "Done."))
-                st.rerun()
+                        try:
+                            uploaded_paths = _api_upload(chat_uploads) if chat_uploads else []
+                            res = _api_post(
+                                "/chat",
+                                {
+                                    "message": active_prompt,
+                                    "image_paths": uploaded_paths,
+                                    "aspect_ratio": chat_ratio,
+                                    "is_sponsored": True if chat_sponsored else None,
+                                },
+                            )
+                            st.markdown(res.get("assistant_reply", "Done."))
+                            st.rerun()
+                        except Exception as exc:
+                            st.error(f"Copilot request failed: {exc}")
 
         with preview_col:
             st.markdown("#### Live workspace & approval card")
-            posts = _api_get("/posts").get("posts", [])
+            posts = _safe_api_get("/posts", {"posts": []}).get("posts", [])
             if posts:
                 _render_post_approval_card(posts[0], key_prefix="chat_card")
             else:
@@ -470,7 +482,7 @@ if backend_online:
     # ------------------------------------------------------------------
     elif section == "Brand onboarding":
         st.subheader("Brand strategist & 7-day calendar")
-        ws_prof = _api_get("/workspace/profile")
+        ws_prof = _safe_api_get("/workspace/profile", {"account_handle": "", "niche": ""})
         with st.form("onboarding_form"):
             col1, col2 = st.columns(2)
             handle = col1.text_input(
@@ -522,7 +534,7 @@ if backend_online:
     # ------------------------------------------------------------------
     elif section == "Create post":
         st.subheader("Create post studio (Caption Writer + Compliance loop + Visual Editor)")
-        ws_prof = _api_get("/workspace/profile")
+        ws_prof = _safe_api_get("/workspace/profile", {"account_handle": "", "niche": ""})
         with st.form("create_post_form"):
             topic = st.text_input("Post topic", value="5-step checklist for reliable multi-agent workflows")
             col1, col2, col3 = st.columns(3)
