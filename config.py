@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from dotenv import load_dotenv
@@ -69,12 +70,21 @@ class Settings(BaseSettings):
     api_base_url: str = Field(default="http://localhost:8000", alias="API_BASE_URL")
 
     def ensure_directories(self) -> None:
-        """Create local runtime directories if they do not exist."""
-        Path(self.local_media_dir).mkdir(parents=True, exist_ok=True)
-        Path(self.llm_cache_path).parent.mkdir(parents=True, exist_ok=True)
-        if self.database_url.startswith("sqlite:///"):
-            db_file = self.database_url.replace("sqlite:///", "", 1)
-            Path(db_file).parent.mkdir(parents=True, exist_ok=True)
+        """Create local runtime directories, falling back to temp dir if read-only."""
+        try:
+            Path(self.local_media_dir).mkdir(parents=True, exist_ok=True)
+            Path(self.llm_cache_path).parent.mkdir(parents=True, exist_ok=True)
+            if self.database_url.startswith("sqlite:///"):
+                db_file = self.database_url.replace("sqlite:///", "", 1)
+                Path(db_file).parent.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            fallback = Path(tempfile.gettempdir()) / "feedpilot_data"
+            fallback.mkdir(parents=True, exist_ok=True)
+            media_fb = fallback / "media"
+            media_fb.mkdir(parents=True, exist_ok=True)
+            self.local_media_dir = str(media_fb)
+            self.llm_cache_path = str(fallback / "llm_cache.db")
+            self.database_url = f"sqlite:///{fallback / 'feedpilot.db'}"
 
 
 @lru_cache(maxsize=1)
