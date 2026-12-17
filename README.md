@@ -2,7 +2,7 @@
 
 **FeedPilot** is an MVP AI Instagram manager for a single creator/business account, built to demonstrate multi-agent orchestration with **CrewAI Flows**, **Pydantic v2** contracts, **Groq** (via LiteLLM with rate-limit backoff, RPM throttling, and SQLite response caching), **FastAPI**, **Streamlit**, and the **Official Instagram API with Business Login for Instagram**.
 
-> **Safe by default:** `FEEDPILOT_DRY_RUN=true` runs the full 5-flow pipeline end-to-end with zero Instagram or Groq credentials required. When `GROQ_API_KEY` is provided, real Groq inference runs while Instagram publishing remains safely simulated until you disable dry-run.
+> **Safe by default:** `FEEDPILOT_DRY_RUN=true` runs all 6 Flow pipelines end-to-end with zero Instagram or Groq credentials required. When `GROQ_API_KEY` is provided (in `.env` or the UI sidebar), real Groq inference runs while Instagram publishing remains safely simulated until you enable Live mode.
 
 ---
 
@@ -15,15 +15,19 @@ flowchart TD
     API --> MediaHost["Media Host\nLocal + Tunnel OR S3-Compatible"]
 
     subgraph Flows["CrewAI Flows Orchestration (flows/)"]
-        F1["OnboardingFlow"] --> A1["1. Brand Strategist"]
-        F2["CreatePostFlow\n(Sequential + Revise Loop <= 2)"] --> A2["2. Caption Writer"]
+        F0["ChatCopilotFlow\n(Intent @router)"] --> F1["OnboardingFlow"]
+        F0 --> F2["CreatePostFlow\n(Sequential + Revise Loop <= 2)"]
+        F0 --> F4["EngageFlow\n(Hierarchical + Injection Guard)"]
+        F0 --> F5["WeeklyReportFlow"]
+        F1 --> A1["1. Brand Strategist"]
+        F2 --> A2["2. Caption Writer"]
         A2 --> A5["5. Compliance Reviewer"]
         A5 -->|"Rejected (iter < 2)"| A2
         A5 -->|"Approved / Max Iter"| A3["3. Hashtag Specialist"]
         A3 --> A4["4. Visual Editor\n(Pillow Tools)"]
-        F3["ApprovePublishFlow\n(HITL Gate Required)"] --> A6["6. Publisher"]
-        F4["EngageFlow\n(Hierarchical + Injection Guard)"] --> A7["7. Community Manager"]
-        F5["WeeklyReportFlow"] --> A8["8. Analyst"]
+        F3["ApprovePublishFlow\n(HITL Gate + Idempotency)"] --> A6["6. Publisher"]
+        F4 --> A7["7. Community Manager"]
+        F5 --> A8["8. Analyst"]
     end
 
     API --> Flows
@@ -71,16 +75,20 @@ For a deep dive into why each agent exists and how the Flows work, see [docs/arc
 ```text
 FeedPilot/
 ├── agents/          # 8 CrewAI agent modules + shared base/guardrails
-├── flows/           # 5 CrewAI Flow pipelines (Onboarding, CreatePost, ApprovePublish, Engage, WeeklyReport)
-├── tools/           # Groq LiteLLM provider, Pillow visual engine/tools, IG API, media host, security
-├── models/          # Pydantic v2 schemas + SQLAlchemy 2.0 SQLite persistence
-├── api/             # FastAPI backend + /media static serving + OAuth callback
-├── ui/              # Streamlit Studio UI (approvals, comments, analytics, agent traces)
+├── flows/           # 6 CrewAI Flow pipelines (ChatCopilot, Onboarding, CreatePost, ApprovePublish, Engage, WeeklyReport)
+├── tools/           # Groq LiteLLM provider, Pillow visual engine/tools, IG API, media host, crypto, logging, security
+├── models/          # Pydantic v2 schemas + SQLAlchemy 2.0 SQLite persistence (workspace-isolated)
+├── api/             # FastAPI backend + /chat + /workspace/profile + /media + OAuth callback
+├── ui/              # Streamlit Studio UI (Copilot chat, @handle bar, approvals, comments, analytics, traces)
 ├── evals/           # 10-brief quality rubric + policy violation benchmark -> eval_report.md
-├── tests/           # Unit tests (models/LLM, tools, agents, API) + E2E dry-run Flow tests
+├── tests/           # Unit, Copilot, global UX & E2E dry-run Flow tests (22 passing)
 ├── docs/            # Agent & Flow design documentation
+├── streamlit_app.py # Unified single-command / cloud launcher (auto-starts embedded FastAPI)
 ├── demo.py          # One-command dry-run end-to-end demo
-├── config.py        # Typed Settings loaded from .env
+├── config.py        # Typed Settings loaded from .env with temp-dir fallback
+├── Dockerfile
+├── docker-compose.yml
+├── render.yaml
 ├── requirements.txt
 └── .env.example
 ```
