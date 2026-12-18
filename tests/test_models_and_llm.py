@@ -213,3 +213,46 @@ def test_llm_auto_heals_deprecated_model(tmp_path: Path, monkeypatch) -> None:
     out = llm.call("Say hello")
     assert out == "Recovered via active model"
     assert seen_models == ["groq/llama-3.3-70b-versatile", "groq/openai/gpt-oss-120b"]
+
+
+def test_llm_strips_crewai_cache_breakpoint_for_groq(tmp_path: Path) -> None:
+    db_url = f"sqlite:///{tmp_path / 'cb.db'}"
+    cache_path = str(tmp_path / "cb_cache.db")
+    cfg = Settings(
+        FEEDPILOT_DRY_RUN=False,
+        GROQ_API_KEY="gsk_fake_test_key",
+        GROQ_MODEL="groq/openai/gpt-oss-120b",
+        GROQ_CACHE_ENABLED=False,
+        DATABASE_URL=db_url,
+        LLM_CACHE_PATH=cache_path,
+    )
+    init_db(db_url)
+
+    captured: list[dict] = []
+
+    def fake_completion(**kwargs):
+        captured.extend(kwargs["messages"])
+        return SimpleNamespace(
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=10),
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Clean messages"))],
+        )
+
+    llm = GroqCrewLLM(
+        settings=cfg,
+        throttle=RateLimitThrottle(rpm_limit=6000),
+        cache=SQLiteResponseCache(cache_path),
+        completion_fn=fake_completion,
+    )
+    out = llm.call(
+        [
+            {"role": "system", "content": "You are an agent", "cache_breakpoint": True},
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "Go", "cache_control": {"type": "ephemeral"}}],
+                "cache_breakpoint": True,
+            },
+        ]
+    )
+    assert out == "Clean messages"
+    assert all("cache_breakpoint" not in m for m in captured)
+    assert "cache_control" not in captured[1]["content"][0]

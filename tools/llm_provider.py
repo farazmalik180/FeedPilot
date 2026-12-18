@@ -269,10 +269,28 @@ def call_with_backoff(
             attempt += 1
 
 
+_ALLOWED_MESSAGE_KEYS = frozenset(
+    {"role", "content", "name", "tool_calls", "tool_call_id", "function_call"}
+)
+
+
+def _sanitize_message(msg: dict[str, Any]) -> dict[str, Any]:
+    """Strip provider-specific keys (e.g. CrewAI's `cache_breakpoint`) rejected by Groq."""
+    cleaned = {k: v for k, v in msg.items() if k in _ALLOWED_MESSAGE_KEYS}
+    if isinstance(cleaned.get("content"), list):
+        cleaned["content"] = [
+            {k: v for k, v in blk.items() if k not in ("cache_breakpoint", "cache_control")}
+            if isinstance(blk, dict)
+            else blk
+            for blk in cleaned["content"]
+        ]
+    return cleaned
+
+
 def _normalize_messages(messages: str | list[dict[str, Any]]) -> list[dict[str, Any]]:
     if isinstance(messages, str):
         return [{"role": "user", "content": messages}]
-    return [dict(m) for m in messages]
+    return [_sanitize_message(dict(m)) for m in messages]
 
 
 def _extract_token_counts(response: Any) -> tuple[int, int]:
@@ -405,7 +423,7 @@ class GroqCrewLLM(BaseLLM):
             self._throttle.acquire()
             kwargs: dict[str, Any] = {
                 "model": effective_model,
-                "messages": working_messages,
+                "messages": [_sanitize_message(m) for m in working_messages],
                 "api_key": effective_api_key,
                 "temperature": self.temperature if self.temperature is not None else 0.2,
             }
