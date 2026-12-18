@@ -90,6 +90,7 @@ class InstagramClient:
     """Official Business Login for Instagram API client with DRY-RUN support."""
 
     GRAPH_HOST = "https://graph.instagram.com"
+    FB_GRAPH_HOST = "https://graph.facebook.com"
     OAUTH_AUTHORIZE_URL = "https://www.instagram.com/oauth/authorize"
     OAUTH_TOKEN_URL = "https://api.instagram.com/oauth/access_token"
 
@@ -179,13 +180,38 @@ class InstagramClient:
         )
         return self._parse_response(resp)
 
+    @staticmethod
+    def _is_unified_login(token: str) -> bool:
+        """Detect Meta Unified Login / Facebook Login tokens (EAA...) vs Instagram Login (IGAA...)."""
+        return token.strip().startswith("EAA")
+
     def get_profile(self) -> dict[str, Any]:
-        """Fetch authenticated professional account ID and username."""
+        """Fetch authenticated professional account ID and username (supports Instagram & Unified Login)."""
         if self.dry_run:
             return {
-                "user_id": self.settings.instagram_user_id or "dry_ig_user_001",
+                "user_id": self._override_user_id or self.settings.instagram_user_id or "dry_ig_user_001",
                 "username": "feedpilot_demo_creator",
                 "dry_run": True,
+            }
+        token = self._override_token or self.settings.instagram_access_token
+        if self._is_unified_login(token):
+            resp = self._request(
+                "GET",
+                "me/assigned_instagram_accounts",
+                params={"fields": "id,username"},
+            )
+            accounts = resp.get("data", [])
+            if not accounts:
+                raise InstagramAPIError(
+                    "No assigned Instagram account found for this Unified Login token. "
+                    "Re-generate the token and select your Business/Creator Instagram account."
+                )
+            first = accounts[0]
+            return {
+                "user_id": str(first["id"]),
+                "username": first.get("username", ""),
+                "login_type": "unified_login",
+                "accounts": accounts,
             }
         return self._request("GET", "me", params={"fields": "user_id,username"})
 
@@ -544,7 +570,8 @@ class InstagramClient:
             raise InstagramAPIError(
                 "INSTAGRAM_ACCESS_TOKEN is missing. Connect your account in session settings or enable dry-run mode."
             )
-        url = f"{self.GRAPH_HOST}/{self.version}/{path.lstrip('/')}"
+        base_host = self.FB_GRAPH_HOST if self._is_unified_login(token) else self.GRAPH_HOST
+        url = f"{base_host}/{self.version}/{path.lstrip('/')}"
         query = dict(params or {})
         query["access_token"] = token
         resp = self._http.request(method, url, params=query, json=json_body)

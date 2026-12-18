@@ -129,6 +129,24 @@ def test_instagram_client_dry_run_and_mocked_live() -> None:
     with pytest.raises(InstagramAPIError, match="publicly reachable URL"):
         live_client.publish_single_image("http://localhost:8000/media/x.jpg", "Bad URL")
 
+    # Mocked Unified Login token (EAA...) routes to graph.facebook.com & /me/assigned_instagram_accounts
+    fb_hosts: list[str] = []
+
+    def fb_handler(request: httpx.Request) -> httpx.Response:
+        fb_hosts.append(f"{request.url.host}{request.url.path}")
+        if request.url.path.endswith("/me/assigned_instagram_accounts"):
+            return httpx.Response(
+                200, json={"data": [{"id": "1784149999", "username": "agenticai470"}]}
+            )
+        return httpx.Response(404, json={"error": {"message": "Not found"}})
+
+    unified_cfg = Settings(FEEDPILOT_DRY_RUN=False, INSTAGRAM_ACCESS_TOKEN="EAA_unified_token")
+    unified_client = InstagramClient(unified_cfg, http_client=httpx.Client(transport=httpx.MockTransport(fb_handler)))
+    prof = unified_client.get_profile()
+    assert prof["user_id"] == "1784149999"
+    assert prof["username"] == "agenticai470"
+    assert any("graph.facebook.com" in h for h in fb_hosts)
+
 
 def test_prompt_injection_and_sensitivity_sanitizer() -> None:
     inj = sanitize_untrusted_comment(

@@ -303,7 +303,10 @@ with st.sidebar:
             try:
                 ver = _api_post("/auth/instagram/verify", {})
                 prof = ver.get("profile", {})
+                if prof.get("user_id") and not st.session_state["ig_user_id"].strip():
+                    st.session_state["ig_user_id"] = str(prof["user_id"])
                 st.success(f"Verified @{prof.get('username', 'account')} ({prof.get('user_id', '')})")
+                st.rerun()
             except Exception as exc:
                 st.error(f"Verification failed: {exc}")
         st.info(
