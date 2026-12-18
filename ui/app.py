@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import threading
 import uuid
 from pathlib import Path
 from typing import Any
@@ -10,8 +11,24 @@ import httpx
 import pandas as pd
 import streamlit as st
 
+
 def _api_base_url() -> str:
     return os.getenv("API_BASE_URL", "http://localhost:8000").rstrip("/")
+
+
+def _use_inprocess_asgi() -> bool:
+    return os.getenv("FEEDPILOT_INPROCESS_ASGI", "false").lower() == "true"
+
+
+@st.cache_resource
+def _get_inprocess_asgi_client():
+    """Boot FastAPI app in-process once per container (zero TCP sockets/ports)."""
+    from starlette.testclient import TestClient
+    from api.main import app as fastapi_app
+
+    client = TestClient(fastapi_app)
+    client.__enter__()
+    return client, threading.Lock()
 
 
 LANGUAGE_OPTIONS = [
@@ -67,6 +84,12 @@ def _session_headers() -> dict[str, str]:
 
 
 def _api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+    if _use_inprocess_asgi():
+        client, lock = _get_inprocess_asgi_client()
+        with lock:
+            resp = client.get(path, params=params, headers=_session_headers())
+        resp.raise_for_status()
+        return resp.json()
     with httpx.Client(timeout=60.0) as client:
         resp = client.get(f"{_api_base_url()}{path}", params=params, headers=_session_headers())
         resp.raise_for_status()
@@ -81,6 +104,12 @@ def _safe_api_get(path: str, default: dict[str, Any]) -> dict[str, Any]:
 
 
 def _api_post(path: str, json_body: dict[str, Any] | None = None) -> dict[str, Any]:
+    if _use_inprocess_asgi():
+        client, lock = _get_inprocess_asgi_client()
+        with lock:
+            resp = client.post(path, json=json_body, headers=_session_headers())
+        resp.raise_for_status()
+        return resp.json()
     with httpx.Client(timeout=120.0) as client:
         resp = client.post(f"{_api_base_url()}{path}", json=json_body, headers=_session_headers())
         resp.raise_for_status()
@@ -89,6 +118,12 @@ def _api_post(path: str, json_body: dict[str, Any] | None = None) -> dict[str, A
 
 def _api_upload(files: list[Any]) -> list[str]:
     multipart = [("files", (f.name, f.getvalue(), f.type or "image/jpeg")) for f in files]
+    if _use_inprocess_asgi():
+        client, lock = _get_inprocess_asgi_client()
+        with lock:
+            resp = client.post("/posts/upload", files=multipart, headers=_session_headers())
+        resp.raise_for_status()
+        return resp.json().get("image_paths", [])
     with httpx.Client(timeout=60.0) as client:
         resp = client.post(
             f"{_api_base_url()}/posts/upload", files=multipart, headers=_session_headers()
@@ -295,7 +330,8 @@ st.caption(
 )
 
 try:
-    health = _api_get("/health")
+    with st.spinner("Starting FeedPilot AI engine..."):
+        health = _api_get("/health")
     backend_online = True
 except Exception as exc:
     health = {}

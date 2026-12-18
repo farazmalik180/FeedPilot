@@ -145,3 +145,25 @@ def test_streamlit_app_renders_cleanly(monkeypatch) -> None:
     assert not at.exception
     assert len(at.title) == 1
     assert at.title[0].value == "FeedPilot studio"
+
+
+def test_streamlit_unified_entrypoint_inprocess_asgi(tmp_path: Path, monkeypatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    db_file = tmp_path / "asgi_ui.db"
+    monkeypatch.setenv("FEEDPILOT_DRY_RUN", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("LLM_CACHE_PATH", str(tmp_path / "cache.db"))
+    monkeypatch.setenv("LOCAL_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("FEEDPILOT_INPROCESS_ASGI", "true")
+    get_settings.cache_clear()
+
+    entry_path = Path(__file__).resolve().parent.parent / "streamlit_app.py"
+    at = AppTest.from_file(str(entry_path), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert len(at.title) == 1
+    assert at.title[0].value == "FeedPilot studio"
+    assert len(at.error) == 0
+    get_settings.cache_clear()
