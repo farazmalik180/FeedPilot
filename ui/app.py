@@ -44,9 +44,9 @@ LANGUAGE_OPTIONS = [
 ]
 
 GROQ_MODEL_OPTIONS = [
-    "groq/llama-3.3-70b-versatile",
-    "groq/llama-3.1-8b-instant",
-    "groq/mixtral-8x7b-32768",
+    "groq/openai/gpt-oss-120b",
+    "groq/openai/gpt-oss-20b",
+    "groq/qwen/qwen3.8-27b",
 ]
 
 st.set_page_config(
@@ -63,7 +63,12 @@ st.session_state.setdefault("groq_api_key", "")
 st.session_state.setdefault("groq_model", GROQ_MODEL_OPTIONS[0])
 st.session_state.setdefault("ig_access_token", "")
 st.session_state.setdefault("ig_user_id", "")
+st.session_state.setdefault("ig_verify_status", "")
 st.session_state.setdefault("pending_chat_prompt", "")
+
+# Apply deferred widget updates before Streamlit instantiates sidebar inputs
+if "_pending_ig_user_id" in st.session_state:
+    st.session_state["ig_user_id"] = st.session_state.pop("_pending_ig_user_id")
 
 
 def _session_headers() -> dict[str, str]:
@@ -83,16 +88,32 @@ def _session_headers() -> dict[str, str]:
     return headers
 
 
+def _raise_for_api_error(resp: Any) -> None:
+    """Raise a clear RuntimeError with FastAPI's JSON `detail` when HTTP >= 400."""
+    status_code = getattr(resp, "status_code", 200)
+    if isinstance(status_code, int) and status_code >= 400:
+        detail = ""
+        try:
+            payload = resp.json()
+            if isinstance(payload, dict) and payload.get("detail"):
+                detail = str(payload["detail"])
+        except Exception:
+            detail = ""
+        if detail:
+            raise RuntimeError(detail)
+    resp.raise_for_status()
+
+
 def _api_get(path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     if _use_inprocess_asgi():
         client, lock = _get_inprocess_asgi_client()
         with lock:
             resp = client.get(path, params=params, headers=_session_headers())
-        resp.raise_for_status()
+        _raise_for_api_error(resp)
         return resp.json()
     with httpx.Client(timeout=60.0) as client:
         resp = client.get(f"{_api_base_url()}{path}", params=params, headers=_session_headers())
-        resp.raise_for_status()
+        _raise_for_api_error(resp)
         return resp.json()
 
 
@@ -108,11 +129,11 @@ def _api_post(path: str, json_body: dict[str, Any] | None = None) -> dict[str, A
         client, lock = _get_inprocess_asgi_client()
         with lock:
             resp = client.post(path, json=json_body, headers=_session_headers())
-        resp.raise_for_status()
+        _raise_for_api_error(resp)
         return resp.json()
     with httpx.Client(timeout=120.0) as client:
         resp = client.post(f"{_api_base_url()}{path}", json=json_body, headers=_session_headers())
-        resp.raise_for_status()
+        _raise_for_api_error(resp)
         return resp.json()
 
 
@@ -122,13 +143,13 @@ def _api_upload(files: list[Any]) -> list[str]:
         client, lock = _get_inprocess_asgi_client()
         with lock:
             resp = client.post("/posts/upload", files=multipart, headers=_session_headers())
-        resp.raise_for_status()
+        _raise_for_api_error(resp)
         return resp.json().get("image_paths", [])
     with httpx.Client(timeout=60.0) as client:
         resp = client.post(
             f"{_api_base_url()}/posts/upload", files=multipart, headers=_session_headers()
         )
-        resp.raise_for_status()
+        _raise_for_api_error(resp)
         return resp.json().get("image_paths", [])
 
 
@@ -292,23 +313,40 @@ with st.sidebar:
             "Instagram Business Login token",
             type="password",
             key="ig_access_token",
-            placeholder="IGAA...",
+            placeholder="IGAA... or EAA...",
         )
         st.text_input(
             "Instagram User ID",
             key="ig_user_id",
-            placeholder="178414...",
+            placeholder="178414... (numeric ID, not @handle)",
+            help="Numeric Instagram account ID (e.g. 178414...). Leave blank to auto-detect, or copy it from Meta Business Suite / Developer Dashboard.",
         )
         if st.button("Verify IG connection", icon=":material/verified_user:", width="stretch"):
+            st.session_state["ig_verify_status"] = ""
             try:
                 ver = _api_post("/auth/instagram/verify", {})
                 prof = ver.get("profile", {})
-                if prof.get("user_id") and not st.session_state["ig_user_id"].strip():
-                    st.session_state["ig_user_id"] = str(prof["user_id"])
-                st.success(f"Verified @{prof.get('username', 'account')} ({prof.get('user_id', '')})")
+                resolved_uid = str(prof.get("user_id", "")).strip()
+                cur_uid = st.session_state["ig_user_id"].strip()
+                if resolved_uid and (not cur_uid or not cur_uid.isdigit()):
+                    st.session_state["_pending_ig_user_id"] = resolved_uid
+                if prof.get("dry_run"):
+                    st.session_state["ig_verify_status"] = (
+                        f"Dry-run simulated verification (@{prof.get('username', 'demo')}). "
+                        "Switch Mode to 'Live Instagram' above to test your real token."
+                    )
+                else:
+                    st.session_state["ig_verify_status"] = (
+                        f"Verified @{prof.get('username', 'account')} (ID: {resolved_uid})"
+                    )
                 st.rerun()
             except Exception as exc:
                 st.error(f"Verification failed: {exc}")
+        if st.session_state.get("ig_verify_status"):
+            if st.session_state["dry_run_mode"]:
+                st.info(st.session_state["ig_verify_status"])
+            else:
+                st.success(st.session_state["ig_verify_status"])
         st.info(
             "Meta Business Login uses Standard Access for your own Business/Creator account; "
             "public multi-user OAuth requires Meta App Review.",

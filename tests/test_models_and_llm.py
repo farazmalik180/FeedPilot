@@ -167,3 +167,49 @@ def test_llm_dry_run_without_api_key(tmp_path: Path) -> None:
     )
     assert isinstance(result, BrandProfileOutput)
     assert result.account_handle == "@demo_maker"
+
+
+def test_llm_auto_heals_deprecated_model(tmp_path: Path, monkeypatch) -> None:
+    db_url = f"sqlite:///{tmp_path / 'heal.db'}"
+    cache_path = str(tmp_path / "heal_cache.db")
+    cfg = Settings(
+        FEEDPILOT_DRY_RUN=False,
+        GROQ_API_KEY="gsk_fake_test_key",
+        GROQ_MODEL="groq/llama-3.3-70b-versatile",
+        GROQ_CACHE_ENABLED=True,
+        DATABASE_URL=db_url,
+        LLM_CACHE_PATH=cache_path,
+    )
+    init_db(db_url)
+
+    class FakeNotFound(Exception):
+        status_code = 404
+
+    seen_models: list[str] = []
+
+    def fake_completion(**kwargs):
+        seen_models.append(kwargs["model"])
+        if kwargs["model"] == "groq/llama-3.3-70b-versatile":
+            raise FakeNotFound("The model llama-3.3-70b-versatile does not exist or you do not have access to it.")
+        return SimpleNamespace(
+            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=10),
+            choices=[SimpleNamespace(message=SimpleNamespace(content="Recovered via active model"))],
+        )
+
+    monkeypatch.setattr(
+        "httpx.get",
+        lambda *a, **kw: SimpleNamespace(
+            status_code=200,
+            json=lambda: {"data": [{"id": "whisper-large-v3"}, {"id": "openai/gpt-oss-120b"}]},
+        ),
+    )
+
+    llm = GroqCrewLLM(
+        settings=cfg,
+        throttle=RateLimitThrottle(rpm_limit=6000),
+        cache=SQLiteResponseCache(cache_path),
+        completion_fn=fake_completion,
+    )
+    out = llm.call("Say hello")
+    assert out == "Recovered via active model"
+    assert seen_models == ["groq/llama-3.3-70b-versatile", "groq/openai/gpt-oss-120b"]

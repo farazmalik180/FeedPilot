@@ -30,9 +30,9 @@ class Settings(BaseSettings):
 
     # LLM / Groq settings
     groq_api_key: str = Field(default="", alias="GROQ_API_KEY")
-    groq_model: str = Field(default="groq/llama-3.3-70b-versatile", alias="GROQ_MODEL")
+    groq_model: str = Field(default="groq/openai/gpt-oss-120b", alias="GROQ_MODEL")
     groq_manager_model: str = Field(
-        default="groq/llama-3.3-70b-versatile", alias="GROQ_MANAGER_MODEL"
+        default="groq/openai/gpt-oss-120b", alias="GROQ_MANAGER_MODEL"
     )
     groq_rpm_limit: int = Field(default=20, ge=1, alias="GROQ_RPM_LIMIT")
     groq_max_retries: int = Field(default=4, ge=0, alias="GROQ_MAX_RETRIES")

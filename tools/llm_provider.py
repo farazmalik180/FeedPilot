@@ -59,11 +59,20 @@ def get_trace_context() -> tuple[str, str]:
 
 # Approximate Groq pricing per 1M tokens (USD) for cost telemetry
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
+    "openai/gpt-oss-120b": (0.33, 0.71),
+    "openai/gpt-oss-20b": (0.17, 0.36),
+    "qwen/qwen3.8-27b": (0.25, 0.50),
     "llama-3.3-70b-versatile": (0.59, 0.79),
     "llama-3.1-8b-instant": (0.05, 0.08),
     "mixtral-8x7b-32768": (0.24, 0.24),
     "gemma2-9b-it": (0.20, 0.20),
 }
+
+ACTIVE_GROQ_FALLBACK_MODELS: tuple[str, ...] = (
+    "groq/openai/gpt-oss-120b",
+    "groq/openai/gpt-oss-20b",
+    "groq/qwen/qwen3.8-27b",
+)
 
 
 def estimate_cost_usd(model: str, prompt_tokens: int, completion_tokens: int) -> float:
@@ -188,6 +197,57 @@ def _is_rate_limit_error(exc: Exception) -> bool:
         or "429" in msg
         or getattr(exc, "status_code", None) == 429
     )
+
+
+def _is_model_unavailable_error(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return (
+        "notfound" in name
+        or getattr(exc, "status_code", None) == 404
+        or "does not exist" in msg
+        or "model_decommissioned" in msg
+        or "decommissioned" in msg
+        or "do not have access to it" in msg
+    )
+
+
+def _discover_groq_fallback_model(api_key: str, failed_model: str) -> Optional[str]:
+    """Query Groq's /models endpoint (or static fallback list) for an active chat model."""
+    failed_short = failed_model.removeprefix("groq/").lower()
+    try:
+        import httpx
+
+        resp = httpx.get(
+            "https://api.groq.com/openai/v1/models",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=5.0,
+        )
+        if resp.status_code == 200:
+            rows = resp.json().get("data", [])
+            chat_ids = [
+                str(r.get("id", ""))
+                for r in rows
+                if isinstance(r, dict)
+                and r.get("id")
+                and str(r.get("id", "")).lower() != failed_short
+                and not any(
+                    bad in str(r.get("id", "")).lower()
+                    for bad in ("whisper", "orpheus", "guard", "safeguard", "tts", "playai")
+                )
+            ]
+            for preferred in ("openai/gpt-oss-120b", "openai/gpt-oss-20b", "qwen/qwen3.8-27b"):
+                if preferred in chat_ids:
+                    return f"groq/{preferred}"
+            if chat_ids:
+                return f"groq/{chat_ids[0]}"
+    except Exception:
+        pass
+
+    for candidate in ACTIVE_GROQ_FALLBACK_MODELS:
+        if candidate.lower() != failed_model.lower():
+            return candidate
+    return None
 
 
 def call_with_backoff(
@@ -354,10 +414,25 @@ class GroqCrewLLM(BaseLLM):
             if response_model is not None and not tools:
                 kwargs["response_format"] = {"type": "json_object"}
 
-            response = call_with_backoff(
-                lambda: self._completion_fn(**kwargs),
-                max_retries=self._settings.groq_max_retries,
-            )
+            try:
+                response = call_with_backoff(
+                    lambda: self._completion_fn(**kwargs),
+                    max_retries=self._settings.groq_max_retries,
+                )
+            except Exception as exc:
+                if _is_model_unavailable_error(exc):
+                    fallback = _discover_groq_fallback_model(effective_api_key, effective_model)
+                    if fallback and fallback != effective_model:
+                        effective_model = fallback
+                        kwargs["model"] = effective_model
+                        response = call_with_backoff(
+                            lambda: self._completion_fn(**kwargs),
+                            max_retries=self._settings.groq_max_retries,
+                        )
+                    else:
+                        raise
+                else:
+                    raise
             p_tok, c_tok = _extract_token_counts(response)
             total_prompt_tokens += p_tok
             total_completion_tokens += c_tok

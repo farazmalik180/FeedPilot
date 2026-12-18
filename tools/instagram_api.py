@@ -188,32 +188,133 @@ class InstagramClient:
     def get_profile(self) -> dict[str, Any]:
         """Fetch authenticated professional account ID and username (supports Instagram & Unified Login)."""
         if self.dry_run:
+            candidate_uid = (self._override_user_id or self.settings.instagram_user_id or "").strip()
+            dry_uid = (
+                candidate_uid
+                if (candidate_uid.isdigit() or candidate_uid.startswith("dry_"))
+                else "dry_ig_user_001"
+            )
             return {
-                "user_id": self._override_user_id or self.settings.instagram_user_id or "dry_ig_user_001",
+                "user_id": dry_uid,
                 "username": "feedpilot_demo_creator",
                 "dry_run": True,
             }
-        token = self._override_token or self.settings.instagram_access_token
+        token = (self._override_token or self.settings.instagram_access_token or "").strip()
         if self._is_unified_login(token):
+            return self._resolve_unified_login_profile()
+        return self._request("GET", "me", params={"fields": "user_id,username"})
+
+    def _resolve_unified_login_profile(self) -> dict[str, Any]:
+        """Resolve Instagram account ID/username for Meta Unified/Facebook Login (EAA...) tokens."""
+        configured_uid = (self._override_user_id or self.settings.instagram_user_id or "").strip()
+        first_err: Optional[InstagramAPIError] = None
+
+        # 1. Official Unified Login discovery edge
+        try:
             resp = self._request(
                 "GET",
                 "me/assigned_instagram_accounts",
                 params={"fields": "id,username"},
             )
             accounts = resp.get("data", [])
-            if not accounts:
-                raise InstagramAPIError(
-                    "No assigned Instagram account found for this Unified Login token. "
-                    "Re-generate the token and select your Business/Creator Instagram account."
+            if accounts:
+                chosen = next(
+                    (a for a in accounts if str(a.get("id", "")) == configured_uid),
+                    accounts[0],
                 )
-            first = accounts[0]
-            return {
-                "user_id": str(first["id"]),
-                "username": first.get("username", ""),
-                "login_type": "unified_login",
-                "accounts": accounts,
-            }
-        return self._request("GET", "me", params={"fields": "user_id,username"})
+                return {
+                    "user_id": str(chosen["id"]),
+                    "username": chosen.get("username", ""),
+                    "login_type": "unified_login",
+                    "accounts": accounts,
+                }
+        except InstagramAPIError as exc:
+            first_err = exc
+
+        # 2. Fallback: Facebook Page-linked Instagram Business Account
+        try:
+            pages = self._request(
+                "GET",
+                "me/accounts",
+                params={"fields": "id,name,instagram_business_account{id,username}"},
+            ).get("data", [])
+            page_ig = [
+                p["instagram_business_account"]
+                for p in pages
+                if isinstance(p, dict) and p.get("instagram_business_account")
+            ]
+            if page_ig:
+                chosen = next(
+                    (a for a in page_ig if str(a.get("id", "")) == configured_uid),
+                    page_ig[0],
+                )
+                return {
+                    "user_id": str(chosen["id"]),
+                    "username": chosen.get("username", ""),
+                    "login_type": "facebook_login_page",
+                    "accounts": page_ig,
+                }
+        except InstagramAPIError:
+            pass
+
+        # 3. Fallback: Direct lookup when a numeric Instagram account ID (178414...) was provided
+        # (Works even when Meta returns an empty assigned_instagram_accounts list in same-portfolio apps.)
+        if configured_uid.isdigit():
+            try:
+                direct = self._request(
+                    "GET",
+                    configured_uid,
+                    params={"fields": "id,username"},
+                )
+                if direct.get("id"):
+                    return {
+                        "user_id": str(direct["id"]),
+                        "username": direct.get("username", ""),
+                        "login_type": "unified_login_direct",
+                    }
+            except InstagramAPIError as exc:
+                if first_err is None:
+                    first_err = exc
+
+        # 4. Fallback: Business portfolio edges when business_management is granted
+        try:
+            me_biz = self._request("GET", "me", params={"fields": "id,client_business_id"})
+            biz_id = str(me_biz.get("client_business_id", "")).strip()
+            if biz_id:
+                for edge in ("owned_instagram_accounts", "instagram_accounts"):
+                    try:
+                        biz_accounts = self._request(
+                            "GET",
+                            f"{biz_id}/{edge}",
+                            params={"fields": "id,username"},
+                        ).get("data", [])
+                        if biz_accounts:
+                            chosen = next(
+                                (a for a in biz_accounts if str(a.get("id", "")) == configured_uid),
+                                biz_accounts[0],
+                            )
+                            return {
+                                "user_id": str(chosen["id"]),
+                                "username": chosen.get("username", ""),
+                                "login_type": "unified_login_business",
+                                "accounts": biz_accounts,
+                            }
+                    except InstagramAPIError:
+                        continue
+        except InstagramAPIError:
+            pass
+
+        handle_hint = ""
+        if configured_uid and not configured_uid.isdigit():
+            handle_hint = (
+                f"Note: 'Instagram User ID' currently has '{configured_uid}', which is a handle, not a numeric ID (e.g. 178414...). "
+            )
+        detail_hint = f" Meta detail: {first_err}" if first_err else ""
+        raise InstagramAPIError(
+            f"{handle_hint}No assigned Instagram account was returned for this EAA... token.{detail_hint} "
+            "Paste your numeric Instagram Professional Account ID (178414...) from Meta Developer Dashboard "
+            "-> 'Generate access tokens' or Meta Business Suite -> Settings -> Instagram accounts, then click Verify again."
+        )
 
     def publish_single_image(
         self,
@@ -519,7 +620,21 @@ class InstagramClient:
             )
 
     def _require_user_id(self) -> str:
-        uid = self._override_user_id or self.settings.instagram_user_id
+        uid = (self._override_user_id or self.settings.instagram_user_id or "").strip()
+        if uid.isdigit():
+            return uid
+        if not self.dry_run:
+            try:
+                resolved = str(self.get_profile().get("user_id", "")).strip()
+                if resolved.isdigit():
+                    return resolved
+            except InstagramAPIError:
+                pass
+            if uid:
+                raise InstagramAPIError(
+                    f"Instagram User ID must be a numeric account ID (e.g. 178414...), not '{uid}'. "
+                    "Paste your numeric ID or click 'Verify IG connection'."
+                )
         if not uid:
             raise InstagramAPIError(
                 "INSTAGRAM_USER_ID is not set. Complete Business Login OAuth or set it in .env / session settings."

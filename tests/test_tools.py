@@ -147,6 +147,50 @@ def test_instagram_client_dry_run_and_mocked_live() -> None:
     assert prof["username"] == "agenticai470"
     assert any("graph.facebook.com" in h for h in fb_hosts)
 
+    # Fallback 1: me/assigned_instagram_accounts empty -> me/accounts instagram_business_account
+    def fb_page_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/me/assigned_instagram_accounts"):
+            return httpx.Response(200, json={"data": []})
+        if request.url.path.endswith("/me/accounts"):
+            return httpx.Response(
+                200,
+                json={"data": [{"id": "page_1", "instagram_business_account": {"id": "1784148888", "username": "page_ig"}}]},
+            )
+        return httpx.Response(404, json={"error": {"message": "Not found"}})
+
+    page_client = InstagramClient(unified_cfg, http_client=httpx.Client(transport=httpx.MockTransport(fb_page_handler)))
+    assert page_client.get_profile()["user_id"] == "1784148888"
+
+    # Fallback 2: me/assigned_instagram_accounts empty + numeric user_id -> GET /{uid}
+    def fb_direct_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/me/assigned_instagram_accounts"):
+            return httpx.Response(200, json={"data": []})
+        if request.url.path.endswith("/me/accounts"):
+            return httpx.Response(200, json={"data": []})
+        if request.url.path.endswith("/1784147777"):
+            return httpx.Response(200, json={"id": "1784147777", "username": "agenticai470"})
+        return httpx.Response(400, json={"error": {"message": "Bad request", "code": 100}})
+
+    direct_cfg = Settings(
+        FEEDPILOT_DRY_RUN=False,
+        INSTAGRAM_ACCESS_TOKEN="EAA_unified_token",
+        INSTAGRAM_USER_ID="1784147777",
+    )
+    direct_client = InstagramClient(direct_cfg, http_client=httpx.Client(transport=httpx.MockTransport(fb_direct_handler)))
+    direct_prof = direct_client.get_profile()
+    assert direct_prof["user_id"] == "1784147777"
+    assert direct_prof["username"] == "agenticai470"
+
+    # Non-numeric handle in INSTAGRAM_USER_ID gives actionable numeric ID error
+    bad_uid_cfg = Settings(
+        FEEDPILOT_DRY_RUN=False,
+        INSTAGRAM_ACCESS_TOKEN="EAA_unified_token",
+        INSTAGRAM_USER_ID="agenticai470",
+    )
+    bad_uid_client = InstagramClient(bad_uid_cfg, http_client=httpx.Client(transport=httpx.MockTransport(fb_direct_handler)))
+    with pytest.raises(InstagramAPIError, match="not a numeric ID"):
+        bad_uid_client.get_profile()
+
 
 def test_prompt_injection_and_sensitivity_sanitizer() -> None:
     inj = sanitize_untrusted_comment(

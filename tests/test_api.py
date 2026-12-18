@@ -166,4 +166,28 @@ def test_streamlit_unified_entrypoint_inprocess_asgi(tmp_path: Path, monkeypatch
     assert len(at.title) == 1
     assert at.title[0].value == "FeedPilot studio"
     assert len(at.error) == 0
+
+    # Simulate clicking Verify IG connection in dry-run with a handle in Instagram User ID
+    uid_inputs = [w for w in at.text_input if w.label == "Instagram User ID"]
+    assert uid_inputs
+    uid_inputs[0].set_value("agenticai470").run()
+    verify_btns = [b for b in at.button if b.label == "Verify IG connection"]
+    assert verify_btns
+    verify_btns[0].click().run()
+    assert not at.exception
+    uid_after = [w for w in at.text_input if w.label == "Instagram User ID"][0].value
+    assert uid_after == "dry_ig_user_001"
+
+    # Error helper surfaces FastAPI detail instead of generic HTTP 400
+    from types import SimpleNamespace
+    from ui.app import _raise_for_api_error
+
+    fake_err_resp = SimpleNamespace(
+        status_code=400,
+        json=lambda: {"detail": "Instagram API error (HTTP 400): detailed reason"},
+        raise_for_status=lambda: (_ for _ in ()).throw(AssertionError("should not fall back")),
+    )
+    with pytest.raises(RuntimeError, match="detailed reason"):
+        _raise_for_api_error(fake_err_resp)
+
     get_settings.cache_clear()
