@@ -146,6 +146,12 @@ class RejectPostBody(BaseModel):
     reason: str = "Rejected by human reviewer"
 
 
+class PublishPostBody(BaseModel):
+    """Optional public HTTPS media URL override when publishing without S3/tunnel."""
+
+    public_image_urls: list[str] = Field(default_factory=list)
+
+
 class ApproveCommentReplyBody(BaseModel):
     """Human approval payload for sending an Instagram comment reply."""
 
@@ -517,9 +523,10 @@ def reject_post(post_id: int, body: RejectPostBody) -> dict[str, Any]:
 
 
 @app.post("/posts/{post_id}/publish")
-def publish_post(post_id: int) -> dict[str, Any]:
+def publish_post(post_id: int, body: PublishPostBody | None = None) -> dict[str, Any]:
     """Run ApprovePublishFlow for a post (blocks unless human_approved=True)."""
-    state = run_approve_publish_flow(post_id)
+    override_urls = body.public_image_urls if body else []
+    state = run_approve_publish_flow(post_id, public_image_urls=override_urls)
     if state.result and not state.approval_ok:
         raise HTTPException(status_code=403, detail=state.result.error_message)
     return {

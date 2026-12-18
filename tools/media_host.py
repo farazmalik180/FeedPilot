@@ -37,6 +37,8 @@ class LocalTunnelMediaHost:
         self.public_base_url = public_base_url.rstrip("/")
 
     def publish_file(self, local_path: str) -> str:
+        if local_path.startswith(("https://", "http://")):
+            return local_path
         src = Path(local_path)
         if not src.exists():
             raise FileNotFoundError(f"Media file not found: {local_path}")
@@ -73,6 +75,8 @@ class S3MediaHost:
         self._client = boto3.client("s3", **client_kwargs)
 
     def publish_file(self, local_path: str) -> str:
+        if local_path.startswith(("https://", "http://")):
+            return local_path
         src = Path(local_path)
         if not src.exists():
             raise FileNotFoundError(f"Media file not found: {local_path}")

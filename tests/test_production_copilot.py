@@ -9,7 +9,7 @@ import pytest
 
 from api.main import app
 from config import get_settings
-from models.db import OAuthTokenRecord, dispose_engines, get_oauth_token, get_session, init_db, save_oauth_token
+from models.db import OAuthTokenRecord, PostRecord, dispose_engines, get_oauth_token, get_session, init_db, save_oauth_token
 from tools.crypto import decrypt_token, encrypt_token, redact_secrets
 from tools.llm_provider import _maybe_parse_response_model
 from models.schemas import ChatIntentClassification
@@ -204,3 +204,38 @@ def test_chat_copilot_create_and_publish_always_stages_draft(prod_client: TestCl
     assert pub_only.status_code == 200
     assert pub_only.json()["intent"] == "publish_blocked_hitl"
     assert "Approve post" in pub_only.json()["assistant_reply"]
+
+
+def test_publish_retry_after_failed_with_public_url_override(prod_client: TestClient) -> None:
+    """Approved posts marked FAILED on localhost can be retried directly with public_image_urls."""
+    hdr = {"X-Workspace-ID": "ws_retry_url"}
+    created = prod_client.post(
+        "/posts/create",
+        json={"topic": "Retry with HTTPS URL", "post_format": "single_image"},
+        headers=hdr,
+    )
+    assert created.status_code == 200
+    pid = created.json()["post"]["id"]
+
+    app = prod_client.post(f"/posts/{pid}/approve", json={}, headers=hdr)
+    assert app.status_code == 200
+
+    # Simulate an approved post previously marked FAILED (e.g. localhost URL error)
+    db_url = get_settings().database_url
+    with get_session(db_url) as session:
+        rec = session.get(PostRecord, pid)
+        assert rec is not None
+        rec.status = "FAILED"
+        rec.publish_error = "Instagram requires a publicly reachable URL"
+        session.commit()
+
+    # Retry with public_image_urls override succeeds without needing re-approval
+    retried = prod_client.post(
+        f"/posts/{pid}/publish",
+        json={"public_image_urls": ["https://cdn.example.com/agent.jpg"]},
+        headers=hdr,
+    )
+    assert retried.status_code == 200
+    res = retried.json()["result"]
+    assert res["status"] == "PUBLISHED"
+    assert res["published_urls"] == ["https://cdn.example.com/agent.jpg"]

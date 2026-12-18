@@ -211,6 +211,19 @@ def _render_post_approval_card(post: dict[str, Any], key_prefix: str = "queue") 
 
         st.caption(f"Hashtags: {' '.join(post.get('hashtags', []))}")
 
+        public_url_override = ""
+        if not st.session_state["dry_run_mode"] and post.get("status") != "PUBLISHED":
+            existing_https = [
+                u for u in post.get("public_urls", []) if isinstance(u, str) and u.startswith("https://")
+            ]
+            public_url_override = st.text_input(
+                f"Public HTTPS image URL override for Post #{pid} (optional if S3 is configured)",
+                value=", ".join(existing_https),
+                placeholder="https://example.com/your-post-image.jpg",
+                help="Meta's Instagram API requires a public HTTPS URL (no localhost). Required on Streamlit Cloud unless S3/R2 is set in Streamlit Secrets.",
+                key=f"{key_prefix}_pub_url_{pid}",
+            )
+
         with st.container(horizontal=True):
             if st.button(
                 "Approve post",
@@ -242,7 +255,11 @@ def _render_post_approval_card(post: dict[str, Any], key_prefix: str = "queue") 
                 icon=":material/send:",
             ):
                 try:
-                    pub_res = _api_post(f"/posts/{pid}/publish", {})
+                    override_list = [
+                        u.strip() for u in public_url_override.split(",") if u.strip()
+                    ]
+                    payload = {"public_image_urls": override_list} if override_list else {}
+                    pub_res = _api_post(f"/posts/{pid}/publish", payload)
                     r = pub_res.get("result", {})
                     if r.get("status") == "PUBLISHED":
                         st.success(f"Published! IG Media ID: {r.get('ig_media_id')}")

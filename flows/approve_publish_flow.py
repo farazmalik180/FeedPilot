@@ -26,6 +26,7 @@ class ApprovePublishState(BaseModel):
 
     run_id: str = Field(default_factory=lambda: f"pub_{uuid.uuid4().hex[:10]}")
     post_id: int
+    public_image_urls: list[str] = Field(default_factory=list)
     approval_ok: bool = False
     block_reason: str = ""
     result: Optional[PublishResultOutput] = None
@@ -60,6 +61,7 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
             if not rec.human_approved or rec.status not in (
                 PostStatus.APPROVED.value,
                 PostStatus.SCHEDULED.value,
+                PostStatus.FAILED.value,
             ):
                 self.state.approval_ok = False
                 self.state.block_reason = (
@@ -114,7 +116,8 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
                         full_caption = f"{full_caption}\n\n{tags_line}".strip()
 
                 media_host = get_media_host(cfg)
-                public_urls = [media_host.publish_file(p) for p in local_paths]
+                override_urls = [u.strip() for u in self.state.public_image_urls if u.strip()]
+                public_urls = override_urls if override_urls else [media_host.publish_file(p) for p in local_paths]
 
                 # Run Publisher Crew for observability & validation
                 publisher = create_publisher_agent(llm=get_llm(temperature=0.0))
@@ -185,9 +188,17 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
             reset_trace_context(token)
 
 
-def run_approve_publish_flow(post_id: int) -> ApprovePublishState:
+def run_approve_publish_flow(
+    post_id: int,
+    public_image_urls: Optional[list[str]] = None,
+) -> ApprovePublishState:
     """Execute ApprovePublishFlow synchronously and return final state."""
-    flow = ApprovePublishFlow(initial_state=ApprovePublishState(post_id=post_id))
+    flow = ApprovePublishFlow(
+        initial_state=ApprovePublishState(
+            post_id=post_id,
+            public_image_urls=list(public_image_urls or []),
+        )
+    )
     flow.kickoff()
     return flow.state
 
