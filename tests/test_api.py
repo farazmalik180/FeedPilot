@@ -167,7 +167,8 @@ def test_streamlit_unified_entrypoint_inprocess_asgi(tmp_path: Path, monkeypatch
     assert at.title[0].value == "FeedPilot studio"
     assert len(at.error) == 0
 
-    # Simulate clicking Verify IG connection in dry-run with a handle in Instagram User ID
+    # Simulate clicking Verify IG connection in dry-run with a handle in Instagram User ID:
+    # dry-run keeps ig_user_id untouched so dry_ig_user_001 never pollutes Live IG settings
     uid_inputs = [w for w in at.text_input if w.label == "Instagram User ID"]
     assert uid_inputs
     uid_inputs[0].set_value("agenticai470").run()
@@ -176,7 +177,18 @@ def test_streamlit_unified_entrypoint_inprocess_asgi(tmp_path: Path, monkeypatch
     verify_btns[0].click().run()
     assert not at.exception
     uid_after = [w for w in at.text_input if w.label == "Instagram User ID"][0].value
-    assert uid_after == "dry_ig_user_001"
+    assert uid_after == "agenticai470"
+
+    # Simulated live profile response populates numeric ID via _pending_ig_user_id safely
+    monkeypatch.setattr(
+        "tools.instagram_api.InstagramClient.get_profile",
+        lambda self: {"user_id": "1784149999", "username": "agenticai470", "dry_run": False},
+    )
+    verify_btns = [b for b in at.button if b.label == "Verify IG connection"]
+    verify_btns[0].click().run()
+    assert not at.exception
+    uid_live = [w for w in at.text_input if w.label == "Instagram User ID"][0].value
+    assert uid_live == "1784149999"
 
     # Error helper surfaces FastAPI detail instead of generic HTTP 400
     from types import SimpleNamespace

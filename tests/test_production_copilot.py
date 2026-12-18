@@ -152,3 +152,55 @@ def test_chat_copilot_handle_hitl_idempotency_and_scheduled(prod_client: TestCli
     again = prod_client.post(f"/posts/{post_id}/publish", headers=hdr)
     assert again.status_code == 200
     assert again.json()["result"]["ig_media_id"] == first_media_id
+
+
+def test_chat_copilot_create_and_publish_always_stages_draft(prod_client: TestClient, monkeypatch) -> None:
+    """Even if an LLM classifies 'create ... and publish' as publish_blocked_hitl, CreatePostFlow must run."""
+    from types import SimpleNamespace
+    from tools.llm_provider import _dry_run_generate
+
+    hdr = {"X-Workspace-ID": "ws_create_pub", "X-Groq-Api-Key": "gsk_mocked_router_only"}
+
+    def fake_completion(**kwargs):
+        msgs = kwargs.get("messages", [])
+        combined = "\n".join(str(m.get("content", "")) for m in msgs)
+        if "ChatIntentClassification" in combined:
+            content = (
+                '{"intent": "publish_blocked_hitl", "topic": "", '
+                '"assistant_reply": "Sure, I will draft a post and queue it for publishing."}'
+            )
+        else:
+            # Determine which schema/agent is requested from system prompt
+            agent = "Caption Writer"
+            if "ComplianceReviewOutput" in combined:
+                agent = "Compliance Reviewer"
+            elif "HashtagSetOutput" in combined:
+                agent = "Hashtag Specialist"
+            elif "VisualEditOutput" in combined:
+                agent = "Visual Editor"
+            content = _dry_run_generate(msgs, None, agent)
+        return SimpleNamespace(
+            usage=SimpleNamespace(prompt_tokens=20, completion_tokens=20),
+            choices=[SimpleNamespace(message=SimpleNamespace(content=content))],
+        )
+
+    monkeypatch.setattr("litellm.completion", fake_completion)
+    monkeypatch.setattr("tools.llm_provider.RateLimitThrottle.acquire", lambda self, sleep_fn=None: 0.0)
+
+    resp = prod_client.post(
+        "/chat",
+        json={"message": "create a feed post about what is AI agent and publish it on my feed"},
+        headers=hdr,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["intent"] == "create_post"
+    assert body["post"] is not None
+    assert body["post"]["id"] >= 1
+    assert body["post"]["human_approved"] is False
+
+    # Pure publish request without creation verb still hits HITL safety block with real count
+    pub_only = prod_client.post("/chat", json={"message": "publish it now"}, headers=hdr)
+    assert pub_only.status_code == 200
+    assert pub_only.json()["intent"] == "publish_blocked_hitl"
+    assert "Approve post" in pub_only.json()["assistant_reply"]

@@ -248,9 +248,9 @@ def _render_post_approval_card(post: dict[str, Any], key_prefix: str = "queue") 
                         st.success(f"Published! IG Media ID: {r.get('ig_media_id')}")
                     else:
                         st.error(f"Publish failed: {r.get('error_message')}")
+                    st.rerun()
                 except Exception as exc:
                     st.error(f"Publish error: {exc}")
-                st.rerun()
 
         if post.get("ig_media_id"):
             st.info(f"Published IG Media ID: `{post['ig_media_id']}`")
@@ -321,6 +321,12 @@ with st.sidebar:
             placeholder="178414... (numeric ID, not @handle)",
             help="Numeric Instagram account ID (e.g. 178414...). Leave blank to auto-detect, or copy it from Meta Business Suite / Developer Dashboard.",
         )
+        cur_uid_val = st.session_state["ig_user_id"].strip()
+        if cur_uid_val and not cur_uid_val.isdigit():
+            st.caption(
+                ":material/warning: Enter a **numeric** Instagram account ID (`178414...`), not `@handle`. "
+                "Or clear this box and click **Verify IG connection**."
+            )
         if st.button("Verify IG connection", icon=":material/verified_user:", width="stretch"):
             st.session_state["ig_verify_status"] = ""
             try:
@@ -328,7 +334,7 @@ with st.sidebar:
                 prof = ver.get("profile", {})
                 resolved_uid = str(prof.get("user_id", "")).strip()
                 cur_uid = st.session_state["ig_user_id"].strip()
-                if resolved_uid and (not cur_uid or not cur_uid.isdigit()):
+                if resolved_uid and not prof.get("dry_run") and (not cur_uid or not cur_uid.isdigit()):
                     st.session_state["_pending_ig_user_id"] = resolved_uid
                 if prof.get("dry_run"):
                     st.session_state["ig_verify_status"] = (

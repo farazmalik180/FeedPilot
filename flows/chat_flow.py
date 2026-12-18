@@ -46,6 +46,17 @@ class ChatCopilotState(BaseModel):
     response: Optional[ChatTurnResponse] = None
 
 
+def _has_creation_intent(msg: str) -> bool:
+    """Return True when the user's message asks to create/draft new content."""
+    return bool(
+        re.search(
+            r"\b(draft|write|create|generate|make|prepare|carousel|feed\s*post)\b",
+            msg,
+            re.IGNORECASE,
+        )
+    )
+
+
 def _heuristic_classify(
     msg: str,
     ws_settings: dict[str, Any],
@@ -59,10 +70,8 @@ def _heuristic_classify(
     handle_m = re.search(r"@([A-Za-z0-9._]{1,30})", msg)
     handle = f"@{handle_m.group(1)}" if handle_m else (ws_settings.get("account_handle") or "@creator_demo")
 
-    # Never auto-publish via chat prompt
-    if re.search(r"\b(publish|post\s+it|send\s+reply|send\s+all\s+replies|go\s+live\s+now)\b", lower) and not re.search(
-        r"\b(draft|write|create|generate|make|prepare)\b", lower
-    ):
+    # Never auto-publish via chat prompt unless the message is asking to draft/create first
+    if re.search(r"\b(publish|post\s+it|send\s+reply|send\s+all\s+replies|go\s+live\s+now)\b", lower) and not _has_creation_intent(msg):
         return ChatIntentClassification(
             intent="publish_blocked_hitl",
             account_handle=handle,
@@ -185,11 +194,13 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
             prompt = (
                 "You are FeedPilot Copilot's intent router. Classify the user's message into one intent:\n"
                 "- 'onboarding': user wants a brand profile, niche strategy, or 7-day calendar.\n"
-                "- 'create_post': user wants to draft a new post, caption, carousel, or edit an uploaded image.\n"
+                "- 'create_post': user wants to create, draft, make, write, or generate a new post, feed post, caption, carousel, "
+                "or uploaded image post — EVEN IF they also mention 'publish' or 'post it on my feed'. "
+                "FeedPilot creates the draft and stages it on the HITL approval card.\n"
                 "- 'engage_comments': user wants to fetch, check, or draft replies to Instagram comments.\n"
                 "- 'weekly_report': user wants Instagram analytics, insights, or a weekly summary.\n"
-                "- 'publish_blocked_hitl': user asks to publish a post or send replies immediately via chat "
-                "(MUST be blocked for HITL button approval).\n"
+                "- 'publish_blocked_hitl': ONLY when the user wants to publish an ALREADY-STAGED post or send queued replies "
+                "immediately without creating new content.\n"
                 "- 'strategy_qa': general question about FeedPilot, brand voice, or status.\n\n"
                 f"Workspace Context: handle={handle}, niche={niche}, language={lang}, "
                 f"has_brand_profile={brand_profile is not None}, existing_posts={post_count}, "
@@ -201,6 +212,24 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
             if isinstance(parsed, ChatIntentClassification):
                 if self.state.request.is_sponsored is not None:
                     parsed.is_sponsored = self.state.request.is_sponsored
+                # Deterministic guard: never drop a create-and-publish request into publish_blocked_hitl
+                if (
+                    _has_creation_intent(self.state.request.message)
+                    or len(self.state.request.image_paths) > 0
+                ) and parsed.intent in ("publish_blocked_hitl", "strategy_qa"):
+                    fallback_cls = _heuristic_classify(
+                        self.state.request.message,
+                        ws_settings,
+                        brand_profile,
+                        post_count,
+                        self.state.request.aspect_ratio,
+                        self.state.request.is_sponsored,
+                    )
+                    parsed.intent = "create_post"
+                    if not parsed.topic:
+                        parsed.topic = fallback_cls.topic
+                    if not parsed.post_format:
+                        parsed.post_format = fallback_cls.post_format
                 cls = parsed
             else:
                 cls = _heuristic_classify(
@@ -415,8 +444,24 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
         """Enforce HITL safety rule: never publish autonomously from chat text."""
         cfg = get_settings()
         rt = get_runtime_config()
-        assert self.state.classification is not None
-        reply = self.state.classification.assistant_reply
+        with get_session(cfg.database_url) as session:
+            post_count = len(
+                session.scalars(
+                    select(PostRecord.id).where(PostRecord.workspace_id == rt.workspace_id)
+                ).all()
+            )
+        if post_count == 0:
+            reply = (
+                "No post is staged in this workspace yet. Ask me to **draft a post** (e.g., "
+                "`Draft a post about AI agents`), then click **Approve post** and **Publish approved post** "
+                "on the approval card."
+            )
+        else:
+            reply = (
+                f"For account safety, FeedPilot cannot publish directly from chat text alone. "
+                f"You have **{post_count}** post(s) in **Live workspace & approval card** (or the "
+                "**Approval & publish** tab) — click **Approve post** and **Publish approved post** there."
+            )
         out = ChatTurnResponse(
             run_id=self.state.run_id,
             intent="publish_blocked_hitl",
