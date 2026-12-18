@@ -64,6 +64,7 @@ class S3MediaHost:
         if not bucket_name:
             raise ValueError("S3_BUCKET_NAME must be set when MEDIA_HOST_BACKEND=s3")
         self.bucket_name = bucket_name
+        self.region = region
         self.public_base_url = public_base_url.rstrip("/")
         client_kwargs: dict[str, str] = {
             "region_name": region,
@@ -90,7 +91,7 @@ class S3MediaHost:
         )
         if self.public_base_url:
             return f"{self.public_base_url}/{key}"
-        return f"https://{self.bucket_name}.s3.amazonaws.com/{key}"
+        return f"https://{self.bucket_name}.s3.{self.region}.amazonaws.com/{key}"
 
 
 def get_media_host(settings: Settings | None = None) -> MediaHost:
