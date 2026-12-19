@@ -208,3 +208,47 @@ def test_prompt_injection_and_sensitivity_sanitizer() -> None:
     )
     assert sens.is_sensitive is True
     assert sens.prompt_injection_detected is False
+
+
+def test_free_ai_image_generation_live_and_fallback(tmp_path: Path) -> None:
+    import io
+    from types import SimpleNamespace
+    from PIL import Image
+    from tools.image_gen import build_image_prompt, generate_free_ai_image
+
+    prompt = build_image_prompt("AI agent workflows", niche="AI engineering")
+    assert "AI agent workflows" in prompt
+
+    # Dry-run produces local Pillow card without HTTP
+    p_dry, src_dry = generate_free_ai_image(
+        prompt, str(tmp_path / "dry.jpg"), aspect_ratio="4:5", dry_run=True
+    )
+    assert src_dry == "dry_run_card"
+    assert Path(p_dry).exists()
+
+    # Mocked live Pollinations JPEG response
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 80), (40, 90, 200)).save(buf, format="JPEG")
+    jpeg_bytes = buf.getvalue()
+
+    def fake_get(url, params=None, timeout=35.0, follow_redirects=True):
+        assert "image.pollinations.ai/prompt/" in url
+        assert params["width"] == 1024 and params["height"] == 1280
+        return SimpleNamespace(status_code=200, content=jpeg_bytes)
+
+    p_live, src_live = generate_free_ai_image(
+        prompt, str(tmp_path / "live.jpg"), aspect_ratio="4:5", dry_run=False, http_get=fake_get
+    )
+    assert src_live == "pollinations_free"
+    with Image.open(p_live) as im:
+        assert im.size == (64, 80)
+
+    # Network error gracefully falls back to Pillow studio card
+    def failing_get(*a, **kw):
+        raise RuntimeError("offline")
+
+    p_fb, src_fb = generate_free_ai_image(
+        prompt, str(tmp_path / "fb.jpg"), aspect_ratio="1:1", dry_run=False, http_get=failing_get
+    )
+    assert src_fb == "pillow_fallback"
+    assert Path(p_fb).exists()

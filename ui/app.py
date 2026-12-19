@@ -65,6 +65,45 @@ st.session_state.setdefault("ig_access_token", "")
 st.session_state.setdefault("ig_user_id", "")
 st.session_state.setdefault("ig_verify_status", "")
 st.session_state.setdefault("pending_chat_prompt", "")
+st.session_state.setdefault("_server_bootstrapped", False)
+st.session_state.setdefault("_server_owner_mode", False)
+st.session_state.setdefault("_server_groq_configured", False)
+st.session_state.setdefault("_server_ig_configured", False)
+st.session_state.setdefault("_server_default_handle", "")
+
+# Probe server defaults once per session so Owner/Personal deployments load pre-connected
+if not st.session_state["_server_bootstrapped"]:
+    try:
+        if _use_inprocess_asgi():
+            _client, _lock = _get_inprocess_asgi_client()
+            with _lock:
+                _hresp = _client.get("/health")
+            _srv = _hresp.json() if getattr(_hresp, "status_code", 200) < 400 else {}
+        else:
+            with httpx.Client(timeout=5.0) as _hc:
+                _hresp = _hc.get(f"{_api_base_url()}/health")
+                _srv = _hresp.json()
+        if isinstance(_srv, dict):
+            st.session_state["_server_owner_mode"] = bool(_srv.get("owner_mode"))
+            st.session_state["_server_groq_configured"] = bool(_srv.get("server_groq_configured"))
+            st.session_state["_server_ig_configured"] = bool(_srv.get("server_instagram_configured"))
+            st.session_state["_server_default_handle"] = str(_srv.get("default_handle") or "")
+            if _srv.get("server_instagram_configured") or _srv.get("owner_mode"):
+                def_ws = str(_srv.get("default_workspace_id") or "").strip()
+                if def_ws:
+                    st.session_state["workspace_id"] = def_ws
+                def_uid = str(_srv.get("default_ig_user_id") or "").strip()
+                if def_uid:
+                    st.session_state["ig_user_id"] = def_uid
+                if _srv.get("owner_mode") or _srv.get("dry_run") is False:
+                    st.session_state["dry_run_mode"] = False
+            elif _srv.get("default_handle"):
+                def_ws = str(_srv.get("default_workspace_id") or "").strip()
+                if def_ws and def_ws != "default":
+                    st.session_state["workspace_id"] = def_ws
+    except Exception:
+        pass
+    st.session_state["_server_bootstrapped"] = True
 
 # Apply deferred widget updates before Streamlit instantiates sidebar inputs
 if "_pending_ig_user_id" in st.session_state:
@@ -298,7 +337,19 @@ with st.sidebar:
     if mode_choice is not None:
         st.session_state["dry_run_mode"] = mode_choice != "Live Instagram"
 
-    if not st.session_state["dry_run_mode"] and (
+    if st.session_state["_server_owner_mode"]:
+        st.success(
+            f"Personal Agent active for {st.session_state['_server_default_handle'] or 'your account'} — "
+            "Groq, Instagram, S3 & Free AI Image Gen are pre-connected via Secrets.",
+            icon=":material/verified_user:",
+        )
+    elif st.session_state["_server_ig_configured"]:
+        st.info(
+            f"Instagram is pre-connected for {st.session_state['_server_default_handle'] or 'your account'} via Secrets.",
+            icon=":material/verified_user:",
+        )
+
+    if not st.session_state["dry_run_mode"] and not st.session_state["_server_ig_configured"] and (
         not st.session_state["ig_access_token"].strip()
         or not st.session_state["ig_user_id"].strip()
     ):
@@ -314,7 +365,12 @@ with st.sidebar:
         help="Language used by Copilot Chat, Brand Strategist, Caption Writer, and Community Manager.",
     )
 
-    with st.expander("Bring your own API keys (session-only)"):
+    expander_label = (
+        "Override API keys (optional — pre-configured)"
+        if (st.session_state["_server_owner_mode"] or st.session_state["_server_ig_configured"])
+        else "Bring your own API keys (session-only)"
+    )
+    with st.expander(expander_label):
         st.caption(
             "Keys stay in active browser session memory only and are redacted from logs/traces."
         )
@@ -456,22 +512,23 @@ if backend_online:
         ws_prof = _safe_api_get("/workspace/profile", {"account_handle": "", "niche": "Creator & digital workflows"})
         with st.container(border=True):
             st.markdown("**Your Instagram identity**")
-            with st.form("handle_bar_form", border=False):
-                c_h, c_n, c_b = st.columns([2, 3, 1], vertical_alignment="bottom")
-                handle_in = c_h.text_input(
-                    "Instagram @handle",
-                    value=ws_prof.get("account_handle") or "",
-                    placeholder="@your_handle",
-                    help="Personalizes strategy, captions, and watermarks. Connect Business Login in the sidebar for live publishing.",
-                )
-                niche_in = c_n.text_input(
-                    "Brand niche",
-                    value=ws_prof.get("niche") or "Creator & digital workflows",
-                    placeholder="e.g. Specialty coffee, fitness, SaaS engineering",
-                )
-                save_handle = c_b.form_submit_button(
-                    "Save handle", type="primary", icon=":material/person_check:", width="stretch"
-                )
+            c_h, c_n, c_b = st.columns([2, 3, 1], vertical_alignment="bottom")
+            handle_in = c_h.text_input(
+                "Instagram @handle",
+                value=ws_prof.get("account_handle") or "",
+                placeholder="@your_handle",
+                help="Personalizes strategy, captions, and watermarks. Connect Business Login in the sidebar for live publishing.",
+                key="copilot_handle_input",
+            )
+            niche_in = c_n.text_input(
+                "Brand niche",
+                value=ws_prof.get("niche") or "Creator & digital workflows",
+                placeholder="e.g. Specialty coffee, fitness, SaaS engineering",
+                key="copilot_niche_input",
+            )
+            save_handle = c_b.button(
+                "Save handle", type="primary", icon=":material/person_check:", width="stretch"
+            )
             if save_handle:
                 if not handle_in.strip():
                     st.warning("Enter an Instagram handle such as `@your_brand`.")
@@ -521,15 +578,26 @@ if backend_online:
             if not history:
                 with st.chat_message("assistant"):
                     st.markdown(
-                        "Hi! I'm **FeedPilot Copilot**. Enter your `@handle` above, or ask me to:\n"
+                        "Hi! I'm **FeedPilot Copilot**. Ask me to create a post (or leave images unattached and I'll **generate a free AI image** for you!), or:\n"
                         "- Build a **brand profile & 7-day calendar**\n"
-                        "- **Draft a post or carousel** (with compliance & `#ad` checks)\n"
+                        "- **Generate an AI image & draft captions** (with compliance & `#ad` checks)\n"
                         "- **Triage comments** with prompt-injection screening\n"
                         "- Summarize your **weekly analytics**"
                     )
             for m in history:
                 with st.chat_message(m["role"]):
                     st.markdown(m["content"])
+                    meta_imgs = m.get("metadata", {}).get("image_paths", [])
+                    if isinstance(meta_imgs, list) and meta_imgs:
+                        vis_imgs = [p for p in meta_imgs if isinstance(p, str) and Path(p).exists()][:2]
+                        if vis_imgs:
+                            img_cols = st.columns(len(vis_imgs))
+                            for i, img_p in enumerate(vis_imgs):
+                                img_cols[i].image(
+                                    img_p,
+                                    width=280,
+                                    alt=f"Generated Instagram visual {i + 1}",
+                                )
 
             with st.expander("Attach image(s) or post options for next message"):
                 chat_uploads = st.file_uploader(

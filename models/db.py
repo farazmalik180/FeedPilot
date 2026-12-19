@@ -474,16 +474,18 @@ def get_workspace_settings(
             select(WorkspaceSettingsRecord).where(WorkspaceSettingsRecord.workspace_id == ws)
         )
         if not rec:
+            cfg = get_settings()
             return {
                 "workspace_id": ws,
-                "account_handle": "",
-                "niche": "Creator & digital workflows",
+                "account_handle": cfg.feedpilot_default_handle or "",
+                "niche": cfg.feedpilot_default_niche or "Creator & digital workflows",
                 "language": "English",
             }
+        cfg = get_settings()
         return {
             "workspace_id": rec.workspace_id,
-            "account_handle": rec.account_handle,
-            "niche": rec.niche,
+            "account_handle": rec.account_handle or cfg.feedpilot_default_handle or "",
+            "niche": rec.niche or cfg.feedpilot_default_niche or "Creator & digital workflows",
             "language": rec.language,
         }
 

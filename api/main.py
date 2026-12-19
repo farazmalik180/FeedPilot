@@ -217,6 +217,9 @@ def health() -> dict[str, Any]:
         (rt.instagram_access_token or cfg.instagram_access_token)
         and (rt.instagram_user_id or cfg.instagram_user_id)
     )
+    server_groq = bool(cfg.groq_api_key.strip())
+    server_ig = bool(cfg.instagram_access_token.strip() and cfg.instagram_user_id.strip())
+    owner_mode = bool(server_groq and server_ig and not cfg.feedpilot_dry_run)
     ws_profile = get_workspace_settings(cfg.database_url, rt.workspace_id)
     return {
         "status": "ok",
@@ -229,6 +232,13 @@ def health() -> dict[str, Any]:
         "instagram_configured": eff_ig,
         "media_host_backend": cfg.media_host_backend,
         "language": rt.language,
+        "owner_mode": owner_mode,
+        "server_groq_configured": server_groq,
+        "server_instagram_configured": server_ig,
+        "default_workspace_id": cfg.feedpilot_default_workspace_id,
+        "default_handle": cfg.feedpilot_default_handle,
+        "default_ig_user_id": cfg.instagram_user_id,
+        "free_image_gen": "pollinations_free",
     }
 
 

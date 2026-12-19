@@ -47,10 +47,10 @@ class ChatCopilotState(BaseModel):
 
 
 def _has_creation_intent(msg: str) -> bool:
-    """Return True when the user's message asks to create/draft new content."""
+    """Return True when the user's message asks to create/draft new content or generate an image."""
     return bool(
         re.search(
-            r"\b(draft|write|create|generate|make|prepare|carousel|feed\s*post)\b",
+            r"\b(draft|write|create|generate|make|prepare|draw|render|design|carousel|feed\s*post|image|picture|photo|illustration|visual)\b",
             msg,
             re.IGNORECASE,
         )
@@ -353,11 +353,17 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
                     }
 
         comp_ok = bool(state.compliance_review and state.compliance_review.approved)
+        gen_tag = next((op for op in state.operations_applied if op.startswith("image_gen:")), "")
+        visual_note = (
+            "an AI-generated image"
+            if gen_tag == "image_gen:pollinations_free"
+            else "Pillow-processed visual(s)"
+        )
         reply = (
             f"Staged **Post #{state.post_id}** ({brief.post_format}) with 3 caption variants, "
-            f"hashtags, and Pillow-processed visuals. Compliance status: "
+            f"hashtags, and {visual_note}. Compliance status: "
             f"**{'Passed' if comp_ok else 'Flagged for revision'}** "
-            f"(revisions: {state.revision_count}). Review and approve below before publishing."
+            f"(revisions: {state.revision_count}). Review and approve on the right before publishing."
         )
         out = ChatTurnResponse(
             run_id=state.run_id,
@@ -371,7 +377,11 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
             role="assistant",
             content=reply,
             intent="create_post",
-            metadata={"run_id": state.run_id, "post_id": state.post_id},
+            metadata={
+                "run_id": state.run_id,
+                "post_id": state.post_id,
+                "image_paths": post_dict.get("image_paths", []) if post_dict else [],
+            },
             database_url=cfg.database_url,
             workspace_id=rt.workspace_id,
         )

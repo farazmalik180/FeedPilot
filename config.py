@@ -69,6 +69,16 @@ class Settings(BaseSettings):
     # UI -> API URL
     api_base_url: str = Field(default="http://localhost:8000", alias="API_BASE_URL")
 
+    # Optional Personal / Owner Mode defaults (keeps multi-user dry-run unchanged when unset)
+    feedpilot_default_workspace_id: str = Field(
+        default="default", alias="FEEDPILOT_DEFAULT_WORKSPACE_ID"
+    )
+    feedpilot_default_handle: str = Field(default="", alias="FEEDPILOT_DEFAULT_HANDLE")
+    feedpilot_default_niche: str = Field(
+        default="AI agents, automation & creator workflows",
+        alias="FEEDPILOT_DEFAULT_NICHE",
+    )
+
     def ensure_directories(self) -> None:
         """Create local runtime directories, falling back to temp dir if read-only."""
         try:

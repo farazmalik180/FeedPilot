@@ -203,3 +203,31 @@ def test_streamlit_unified_entrypoint_inprocess_asgi(tmp_path: Path, monkeypatch
         _raise_for_api_error(fake_err_resp)
 
     get_settings.cache_clear()
+
+
+def test_streamlit_owner_mode_auto_connects(tmp_path: Path, monkeypatch) -> None:
+    from streamlit.testing.v1 import AppTest
+
+    db_file = tmp_path / "owner_ui.db"
+    monkeypatch.setenv("FEEDPILOT_DRY_RUN", "false")
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_owner_secret_123")
+    monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", "EAA_owner_token_123")
+    monkeypatch.setenv("INSTAGRAM_USER_ID", "17841427690381683")
+    monkeypatch.setenv("FEEDPILOT_DEFAULT_WORKSPACE_ID", "agenticai470")
+    monkeypatch.setenv("FEEDPILOT_DEFAULT_HANDLE", "@agenticai470")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
+    monkeypatch.setenv("LLM_CACHE_PATH", str(tmp_path / "cache.db"))
+    monkeypatch.setenv("LOCAL_MEDIA_DIR", str(tmp_path / "media"))
+    monkeypatch.setenv("FEEDPILOT_INPROCESS_ASGI", "true")
+    get_settings.cache_clear()
+
+    entry_path = Path(__file__).resolve().parent.parent / "streamlit_app.py"
+    at = AppTest.from_file(str(entry_path), default_timeout=30)
+    at.run()
+    assert not at.exception
+    assert any("Personal Agent active" in s.value for s in at.success)
+    ws_val = [w for w in at.text_input if w.label == "Private workspace ID"][0].value
+    assert ws_val == "agenticai470"
+    uid_val = [w for w in at.text_input if w.label == "Instagram User ID"][0].value
+    assert uid_val == "17841427690381683"
+    get_settings.cache_clear()

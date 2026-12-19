@@ -14,7 +14,7 @@ from agents.compliance_reviewer import create_compliance_reviewer_agent, create_
 from agents.hashtag_specialist import create_hashtag_specialist_agent, create_hashtag_task
 from agents.visual_editor import create_visual_edit_task, create_visual_editor_agent
 from config import get_settings
-from models.db import PostRecord, get_latest_brand_profile, get_session
+from models.db import PostRecord, get_latest_brand_profile, get_session, get_workspace_settings
 from models.schemas import (
     BrandProfileOutput,
     CaptionSetOutput,
@@ -24,13 +24,13 @@ from models.schemas import (
     PostStatus,
     VisualEditOutput,
 )
+from tools.image_gen import build_image_prompt, generate_free_ai_image
 from tools.llm_provider import get_llm, reset_trace_context, set_trace_context
 from tools.runtime_context import get_runtime_config
 from tools.visual_engine import (
     add_text_overlay,
     add_watermark,
     adjust_brightness_contrast,
-    create_sample_image,
     crop_to_aspect_ratio,
     resize_image,
 )
@@ -59,36 +59,54 @@ class CreatePostFlow(Flow[CreatePostState]):
 
     @start()
     def prepare_visuals_and_context(self) -> str:
-        """Load brand profile and apply deterministic Pillow edits to input images."""
+        """Load brand profile, generate free AI visuals when unprovided, and apply Pillow edits."""
         cfg = get_settings()
+        rt = get_runtime_config()
+        eff_dry = rt.dry_run if rt.dry_run is not None else cfg.feedpilot_dry_run
         self.state.brand_profile = get_latest_brand_profile(cfg.database_url)
 
         raw_paths = list(self.state.brief.image_paths)
-        if not raw_paths:
-            if self.state.brief.post_format == "carousel":
-                raw_paths = [
-                    create_sample_image(
-                        f"{cfg.local_media_dir}/sample_{self.state.run_id}_1.jpg",
-                        title=f"{self.state.brief.topic[:28]} (1/2)",
-                        subtitle="FeedPilot Carousel Slide 1",
-                    ),
-                    create_sample_image(
-                        f"{cfg.local_media_dir}/sample_{self.state.run_id}_2.jpg",
-                        title=f"{self.state.brief.topic[:28]} (2/2)",
-                        subtitle="FeedPilot Carousel Slide 2",
-                    ),
-                ]
-            else:
-                sample = create_sample_image(
-                    f"{cfg.local_media_dir}/sample_{self.state.run_id}.jpg",
-                    title=self.state.brief.topic[:34],
-                    subtitle="FeedPilot Studio Asset",
-                )
-                raw_paths = [sample]
-
-        processed: list[str] = []
         ops: list[str] = []
         ratio = self.state.brief.aspect_ratio.value
+        if not raw_paths:
+            ws_settings = get_workspace_settings(cfg.database_url, rt.workspace_id)
+            niche = ws_settings.get("niche") or cfg.feedpilot_default_niche
+            prompt_text = build_image_prompt(
+                self.state.brief.topic,
+                niche=niche,
+                overlay_text=self.state.brief.overlay_text or "",
+            )
+            if self.state.brief.post_format == "carousel":
+                p1, src1 = generate_free_ai_image(
+                    prompt_text,
+                    f"{cfg.local_media_dir}/gen_{self.state.run_id}_1.jpg",
+                    aspect_ratio=ratio,
+                    dry_run=eff_dry,
+                    seed=101,
+                    subtitle="FeedPilot Carousel Slide 1",
+                )
+                p2, _ = generate_free_ai_image(
+                    f"{prompt_text}, second angle variation",
+                    f"{cfg.local_media_dir}/gen_{self.state.run_id}_2.jpg",
+                    aspect_ratio=ratio,
+                    dry_run=eff_dry,
+                    seed=202,
+                    subtitle="FeedPilot Carousel Slide 2",
+                )
+                raw_paths = [p1, p2]
+                ops.append(f"image_gen:{src1}")
+            else:
+                p1, src1 = generate_free_ai_image(
+                    prompt_text,
+                    f"{cfg.local_media_dir}/gen_{self.state.run_id}.jpg",
+                    aspect_ratio=ratio,
+                    dry_run=eff_dry,
+                    subtitle="FeedPilot Studio Asset",
+                )
+                raw_paths = [p1]
+                ops.append(f"image_gen:{src1}")
+
+        processed: list[str] = []
         for idx, img_path in enumerate(raw_paths):
             cur = crop_to_aspect_ratio(img_path, ratio=ratio, output_dir=cfg.local_media_dir)
             cur = resize_image(cur, width=1080, output_dir=cfg.local_media_dir)
