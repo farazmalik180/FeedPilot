@@ -153,6 +153,10 @@ def test_streamlit_unified_entrypoint_inprocess_asgi(tmp_path: Path, monkeypatch
     db_file = tmp_path / "asgi_ui.db"
     monkeypatch.setenv("FEEDPILOT_DRY_RUN", "true")
     monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", "")
+    monkeypatch.setenv("INSTAGRAM_USER_ID", "")
+    monkeypatch.setenv("FEEDPILOT_DEFAULT_WORKSPACE_ID", "default")
+    monkeypatch.setenv("FEEDPILOT_DEFAULT_HANDLE", "")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
     monkeypatch.setenv("LLM_CACHE_PATH", str(tmp_path / "cache.db"))
     monkeypatch.setenv("LOCAL_MEDIA_DIR", str(tmp_path / "media"))

@@ -88,6 +88,8 @@ if not st.session_state["_server_bootstrapped"]:
             st.session_state["_server_groq_configured"] = bool(_srv.get("server_groq_configured"))
             st.session_state["_server_ig_configured"] = bool(_srv.get("server_instagram_configured"))
             st.session_state["_server_default_handle"] = str(_srv.get("default_handle") or "")
+            if "dry_run" in _srv:
+                st.session_state["dry_run_mode"] = bool(_srv.get("dry_run"))
             if _srv.get("server_instagram_configured") or _srv.get("owner_mode"):
                 def_ws = str(_srv.get("default_workspace_id") or "").strip()
                 if def_ws:
@@ -111,9 +113,21 @@ if "_pending_ig_user_id" in st.session_state:
 
 
 def _session_headers() -> dict[str, str]:
+    live_byok_ready = bool(
+        st.session_state["ig_access_token"].strip() and st.session_state["ig_user_id"].strip()
+    )
+    eff_dry = (
+        False
+        if (
+            st.session_state["_server_owner_mode"]
+            or st.session_state["_server_ig_configured"]
+            or live_byok_ready
+        )
+        else st.session_state["dry_run_mode"]
+    )
     headers: dict[str, str] = {
         "X-Workspace-ID": str(st.session_state["workspace_id"]),
-        "X-Dry-Run": "true" if st.session_state["dry_run_mode"] else "false",
+        "X-Dry-Run": "true" if eff_dry else "false",
         "X-Output-Language": str(st.session_state["output_language"]),
     }
     if st.session_state["groq_api_key"].strip():
@@ -320,22 +334,13 @@ def _render_post_approval_card(post: dict[str, Any], key_prefix: str = "queue") 
 with st.sidebar:
     st.header("Quick setup", divider="gray")
     st.caption(
-        "Runs safely in dry-run sandbox by default. Each browser session gets a private workspace."
+        "Live AI Instagram studio with compliance checks, free AI visuals, and human-approval gates."
     )
     st.text_input(
         "Private workspace ID",
         key="workspace_id",
         help="Isolates your @handle, drafts, chat history, comments, and traces.",
     )
-
-    mode_choice = st.segmented_control(
-        "Mode",
-        ["Dry-run sandbox", "Live Instagram"],
-        default="Dry-run sandbox" if st.session_state["dry_run_mode"] else "Live Instagram",
-        key="mode_toggle",
-    )
-    if mode_choice is not None:
-        st.session_state["dry_run_mode"] = mode_choice != "Live Instagram"
 
     if st.session_state["_server_owner_mode"]:
         st.success(
@@ -379,7 +384,7 @@ with st.sidebar:
             type="password",
             key="groq_api_key",
             placeholder="gsk_...",
-            help="Free key at console.groq.com. Leave blank for zero-key dry-run mode.",
+            help="Free key at console.groq.com.",
         )
         st.selectbox("Groq model", options=GROQ_MODEL_OPTIONS, key="groq_model")
         st.text_input(
@@ -411,8 +416,7 @@ with st.sidebar:
                     st.session_state["_pending_ig_user_id"] = resolved_uid
                 if prof.get("dry_run"):
                     st.session_state["ig_verify_status"] = (
-                        f"Dry-run simulated verification (@{prof.get('username', 'demo')}). "
-                        "Switch Mode to 'Live Instagram' above to test your real token."
+                        f"Simulated verification (@{prof.get('username', 'demo')}) — add live IG credentials to connect a real account."
                     )
                 else:
                     st.session_state["ig_verify_status"] = (
@@ -719,7 +723,7 @@ if backend_online:
             )
 
             uploaded_files = st.file_uploader(
-                "Upload post image(s) (leave empty to auto-generate sample asset in dry-run)",
+                "Upload post image(s) (optional — leave empty to auto-generate an AI image)",
                 type=["jpg", "jpeg", "png"],
                 accept_multiple_files=True,
             )
