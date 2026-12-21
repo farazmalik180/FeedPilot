@@ -366,6 +366,7 @@ class ChatRequest(BaseModel):
     image_paths: list[str] = Field(default_factory=list)
     aspect_ratio: AspectRatio = AspectRatio.PORTRAIT
     is_sponsored: Optional[bool] = None
+    auto_publish: bool = False
 
 
 class ChatIntentClassification(BaseModel):
@@ -398,6 +399,7 @@ class ChatTurnResponse(BaseModel):
     assistant_reply: str
     requires_hitl_approval: bool = False
     post: Optional[dict[str, Any]] = None
+    publish_result: Optional[dict[str, Any]] = None
     brand_profile: Optional[dict[str, Any]] = None
     comments_triaged: Optional[int] = None
     flagged_comments: Optional[int] = None

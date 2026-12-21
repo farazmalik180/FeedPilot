@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from config import get_settings
+from flows.approve_publish_flow import run_approve_publish_flow
 from flows.create_post_flow import run_create_post_flow
 from flows.engage_flow import run_engage_flow
 from flows.onboarding_flow import run_onboarding_flow
@@ -31,6 +32,7 @@ from models.schemas import (
     ChatRequest,
     ChatTurnResponse,
     PostBriefInput,
+    PostStatus,
     normalize_instagram_handle,
 )
 from tools.llm_provider import get_llm, reset_trace_context, set_trace_context
@@ -359,18 +361,61 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
             if gen_tag == "image_gen:pollinations_free"
             else "Pillow-processed visual(s)"
         )
-        reply = (
-            f"Staged **Post #{state.post_id}** ({brief.post_format}) with 3 caption variants, "
-            f"hashtags, and {visual_note}. Compliance status: "
-            f"**{'Passed' if comp_ok else 'Flagged for revision'}** "
-            f"(revisions: {state.revision_count}). Review and approve on the right before publishing."
-        )
+
+        publish_dict: Optional[dict[str, Any]] = None
+        requires_hitl = True
+        if self.state.request.auto_publish and state.post_id:
+            if comp_ok:
+                with get_session(cfg.database_url) as session:
+                    rec = session.get(PostRecord, state.post_id)
+                    if rec:
+                        rec.human_approved = True
+                        rec.status = PostStatus.APPROVED.value
+                        rec.human_notes = "Auto-approved via Copilot auto-publish"
+                        session.commit()
+                pub_state = run_approve_publish_flow(state.post_id)
+                publish_dict = pub_state.result.model_dump() if pub_state.result else None
+                with get_session(cfg.database_url) as session:
+                    rec = session.get(PostRecord, state.post_id)
+                    if rec and post_dict is not None:
+                        post_dict["status"] = rec.status
+                        post_dict["human_approved"] = rec.human_approved
+                        post_dict["ig_media_id"] = rec.ig_media_id
+                        post_dict["public_urls"] = json.loads(rec.public_urls_json or "[]")
+                        post_dict["publish_error"] = rec.publish_error
+                if publish_dict and str(publish_dict.get("status")) in ("PUBLISHED", "PostStatus.PUBLISHED"):
+                    requires_hitl = False
+                    reply = (
+                        f"Created **Post #{state.post_id}** ({brief.post_format}) with {visual_note}, "
+                        f"passed Compliance Review, and **published live** "
+                        f"(IG Media ID: `{publish_dict.get('ig_media_id')}`)."
+                    )
+                else:
+                    err_msg = (publish_dict or {}).get("error_message") or "Publish did not complete"
+                    reply = (
+                        f"Created **Post #{state.post_id}** and passed Compliance Review, but publishing failed: "
+                        f"{err_msg}. Review the card on the right."
+                    )
+            else:
+                reply = (
+                    f"Staged **Post #{state.post_id}** with {visual_note}, but auto-publish was held because "
+                    f"Compliance Reviewer did not approve (revisions: {state.revision_count}). Review on the right."
+                )
+        else:
+            reply = (
+                f"Staged **Post #{state.post_id}** ({brief.post_format}) with 3 caption variants, "
+                f"hashtags, and {visual_note}. Compliance status: "
+                f"**{'Passed' if comp_ok else 'Flagged for revision'}** "
+                f"(revisions: {state.revision_count}). Review and approve on the right before publishing."
+            )
+
         out = ChatTurnResponse(
             run_id=state.run_id,
             intent="create_post",
             assistant_reply=reply,
-            requires_hitl_approval=True,
+            requires_hitl_approval=requires_hitl,
             post=post_dict,
+            publish_result=publish_dict,
         )
         self.state.response = out
         append_chat_message(

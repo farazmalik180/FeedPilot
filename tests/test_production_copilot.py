@@ -239,3 +239,31 @@ def test_publish_retry_after_failed_with_public_url_override(prod_client: TestCl
     res = retried.json()["result"]
     assert res["status"] == "PUBLISHED"
     assert res["published_urls"] == ["https://cdn.example.com/agent.jpg"]
+
+
+def test_copilot_auto_publish_and_daily_autopilot_flow(prod_client: TestClient) -> None:
+    """Explicit auto_publish=True and run_autonomous_post create + publish when compliant."""
+    from flows.autopilot_flow import pick_daily_topic, run_autonomous_post
+
+    hdr = {"X-Workspace-ID": "ws_autopilot"}
+    resp = prod_client.post(
+        "/chat",
+        json={
+            "message": "Create a post about AI agents types, their future, and current use in the world",
+            "auto_publish": True,
+        },
+        headers=hdr,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["intent"] == "create_post"
+    assert body["requires_hitl_approval"] is False
+    assert body["post"]["status"] == "PUBLISHED"
+    assert body["publish_result"]["ig_media_id"] is not None
+
+    # Daily topic selector and autonomous runner in dry-run
+    topic = pick_daily_topic(day_of_year=0)
+    assert "AI Agents" in topic
+    auto_res = run_autonomous_post(topic=topic)
+    assert str(auto_res["status"]) in ("PUBLISHED", "PostStatus.PUBLISHED")
+    assert auto_res["ig_media_id"] is not None

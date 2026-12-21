@@ -613,6 +613,11 @@ if backend_online:
                 c_ar, c_sp = st.columns(2)
                 chat_ratio = c_ar.selectbox("Aspect ratio", ["4:5", "1:1", "9:16"], key="chat_ratio")
                 chat_sponsored = c_sp.checkbox("Sponsored (#ad required)", key="chat_sponsored")
+                chat_auto_publish = st.checkbox(
+                    "Auto-publish immediately without advance review (if compliance passes)",
+                    value=False,
+                    key="chat_auto_publish",
+                )
 
             typed_prompt = st.chat_input(
                 "Ask FeedPilot to plan a calendar, draft a post, triage comments, or show analytics..."
@@ -632,6 +637,7 @@ if backend_online:
                                     "image_paths": uploaded_paths,
                                     "aspect_ratio": chat_ratio,
                                     "is_sponsored": True if chat_sponsored else None,
+                                    "auto_publish": chat_auto_publish,
                                 },
                             )
                             st.markdown(res.get("assistant_reply", "Done."))

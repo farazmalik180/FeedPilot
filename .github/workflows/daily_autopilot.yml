@@ -1,0 +1,47 @@
+name: Daily Autonomous Instagram Post
+
+on:
+  schedule:
+    # Runs daily at 09:00 UTC (14:00 PKT)
+    - cron: "0 9 * * *"
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: "Optional custom topic (leave blank for rotating AI Agents daily topic)"
+        required: false
+        default: ""
+
+jobs:
+  publish-daily-post:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Generate and publish daily post
+        env:
+          FEEDPILOT_DRY_RUN: "false"
+          FEEDPILOT_DEFAULT_WORKSPACE_ID: "agenticai470"
+          FEEDPILOT_DEFAULT_HANDLE: "@agenticai470"
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GROQ_MODEL: "groq/openai/gpt-oss-120b"
+          GROQ_MANAGER_MODEL: "groq/openai/gpt-oss-120b"
+          INSTAGRAM_ACCESS_TOKEN: ${{ secrets.INSTAGRAM_ACCESS_TOKEN }}
+          INSTAGRAM_USER_ID: ${{ secrets.INSTAGRAM_USER_ID }}
+          MEDIA_HOST_BACKEND: "s3"
+          S3_BUCKET_NAME: ${{ secrets.S3_BUCKET_NAME }}
+          S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
+          S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+          S3_REGION: ${{ secrets.S3_REGION }}
+          S3_PUBLIC_BASE_URL: ${{ secrets.S3_PUBLIC_BASE_URL }}
+          AUTOPILOT_TOPIC: ${{ github.event.inputs.topic }}
+        run: python -m scripts.run_daily_autopilot
