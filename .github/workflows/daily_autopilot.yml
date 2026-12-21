@@ -2,8 +2,8 @@ name: Daily Autonomous Instagram Post
 
 on:
   schedule:
-    # Runs daily at 09:00 UTC (14:00 PKT)
-    - cron: "0 9 * * *"
+    # Runs daily at 14:00 UTC (19:00 / 7:00 PM PKT)
+    - cron: "0 14 * * *"
   workflow_dispatch:
     inputs:
       topic:
