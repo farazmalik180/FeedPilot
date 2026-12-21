@@ -1,0 +1,13 @@
+version: 0.2
+
+phases:
+  install:
+    runtime-versions:
+      python: 3.11
+    commands:
+      - python --version
+      - pip install --quiet --no-cache-dir -r requirements-autopilot.txt
+  build:
+    commands:
+      - mkdir -p data/media
+      - python -m scripts.run_daily_autopilot
