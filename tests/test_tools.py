@@ -226,29 +226,67 @@ def test_free_ai_image_generation_live_and_fallback(tmp_path: Path) -> None:
     assert src_dry == "dry_run_card"
     assert Path(p_dry).exists()
 
-    # Mocked live Pollinations JPEG response
+    # Mocked primary FLUX.1-schnell Space response
     buf = io.BytesIO()
     Image.new("RGB", (64, 80), (40, 90, 200)).save(buf, format="JPEG")
     jpeg_bytes = buf.getvalue()
 
-    def fake_get(url, params=None, timeout=35.0, follow_redirects=True):
+    def fake_flux_post(url, json=None, timeout=20.0):
+        assert "/gradio_api/call/infer" in url
+        return SimpleNamespace(status_code=200, json=lambda: {"event_id": "evt_1"})
+
+    def fake_flux_get(url, params=None, timeout=35.0, follow_redirects=True):
+        if url.endswith("/evt_1"):
+            return SimpleNamespace(
+                status_code=200,
+                text='event: complete\ndata: [{"url": "https://flux.example.com/out.webp"}]',
+            )
+        return SimpleNamespace(status_code=200, content=jpeg_bytes)
+
+    p_flux, src_flux = generate_free_ai_image(
+        prompt,
+        str(tmp_path / "flux.jpg"),
+        aspect_ratio="4:5",
+        dry_run=False,
+        http_get=fake_flux_get,
+        http_post=fake_flux_post,
+    )
+    assert src_flux == "hf_flux_schnell"
+    with Image.open(p_flux) as im:
+        assert im.size == (64, 80)
+
+    # Secondary Pollinations JPEG fallback when FLUX Space fails
+    def failing_post(*a, **kw):
+        raise RuntimeError("flux down")
+
+    def fake_pollinations_get(url, params=None, timeout=35.0, follow_redirects=True):
         assert "image.pollinations.ai/prompt/" in url
         assert params["width"] == 1024 and params["height"] == 1280
         return SimpleNamespace(status_code=200, content=jpeg_bytes)
 
     p_live, src_live = generate_free_ai_image(
-        prompt, str(tmp_path / "live.jpg"), aspect_ratio="4:5", dry_run=False, http_get=fake_get
+        prompt,
+        str(tmp_path / "live.jpg"),
+        aspect_ratio="4:5",
+        dry_run=False,
+        http_get=fake_pollinations_get,
+        http_post=failing_post,
     )
     assert src_live == "pollinations_free"
     with Image.open(p_live) as im:
         assert im.size == (64, 80)
 
-    # Network error gracefully falls back to Pillow studio card
+    # Network error gracefully falls back to word-wrapped Pillow studio card
     def failing_get(*a, **kw):
         raise RuntimeError("offline")
 
     p_fb, src_fb = generate_free_ai_image(
-        prompt, str(tmp_path / "fb.jpg"), aspect_ratio="1:1", dry_run=False, http_get=failing_get
+        prompt,
+        str(tmp_path / "fb.jpg"),
+        aspect_ratio="1:1",
+        dry_run=False,
+        http_get=failing_get,
+        http_post=failing_post,
     )
     assert src_fb == "pillow_fallback"
     assert Path(p_fb).exists()

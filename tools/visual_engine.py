@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import textwrap
 from typing import Optional
 from PIL import Image, ImageDraw, ImageEnhance, ImageFont
 
@@ -166,22 +167,29 @@ def add_watermark(
 def create_sample_image(
     dest_path: str,
     title: str = "FeedPilot Studio",
-    subtitle: str = "FeedPilot Dry-Run Asset",
+    subtitle: str = "FeedPilot Studio Asset",
     size: tuple[int, int] = (1200, 1200),
     bg_color: tuple[int, int, int] = (30, 41, 59),
 ) -> str:
-    """Create a clean synthetic JPEG for dry-run demos and tests."""
+    """Create a clean word-wrapped synthetic JPEG for dry-run demos and fallback cards."""
     dest = Path(dest_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     img = Image.new("RGB", size, color=bg_color)
     draw = ImageDraw.Draw(img)
     w, h = size
-    # Draw subtle accent bars
+    # Draw subtle accent frame and centered text card
     draw.rectangle((60, 60, w - 60, h - 60), outline=(99, 102, 241), width=6)
-    draw.rectangle((100, h // 2 - 120, w - 100, h // 2 + 120), fill=(15, 23, 42))
-    title_font = _load_font(max(28, w // 18))
-    sub_font = _load_font(max(18, w // 30))
-    draw.text((140, h // 2 - 60), title, font=title_font, fill=(248, 250, 252))
-    draw.text((140, h // 2 + 20), subtitle, font=sub_font, fill=(148, 163, 184))
+    lines = textwrap.wrap(title.strip() or "FeedPilot Studio", width=24)[:3]
+    title_font = _load_font(max(26, w // 22))
+    sub_font = _load_font(max(18, w // 32))
+    line_h = max(36, w // 18)
+    card_h = max(240, len(lines) * line_h + 130)
+    card_top = max(100, (h - card_h) // 2)
+    draw.rectangle((96, card_top, w - 96, card_top + card_h), fill=(15, 23, 42))
+    y = card_top + 42
+    for ln in lines:
+        draw.text((136, y), ln, font=title_font, fill=(248, 250, 252))
+        y += line_h
+    draw.text((136, y + 16), subtitle, font=sub_font, fill=(148, 163, 184))
     img.save(dest, format="JPEG", quality=92)
     return str(dest)

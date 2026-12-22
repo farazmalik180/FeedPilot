@@ -36,15 +36,23 @@ def create_publish_task(
     caption: str,
     alt_texts: list[str],
     post_format: str,
+    dry_plan_only: bool = False,
 ) -> Task:
-    """Build the CrewAI Task to publish an approved post."""
+    """Build the CrewAI Task to publish (or pre-flight validate) an approved post."""
+    action_instruction = (
+        "Pre-flight verify the public URLs, caption, and alt texts ONLY — do NOT invoke "
+        "publish_instagram_post (ApprovePublishFlow handles the single deterministic API call). "
+        "Return PublishResultOutput JSON with status='APPROVED'."
+        if dry_plan_only
+        else "Return PublishResultOutput JSON with status, ig_media_id, creation_ids, and any error_message."
+    )
     return Task(
         description=(
             f"Publish approved Post #{post_id} ({post_format}).\n"
             f"Public Image URLs: {json.dumps(image_urls)}\n"
             f"Alt Texts: {json.dumps(alt_texts)}\n"
             f"Caption:\n{caption}\n\n"
-            "Return PublishResultOutput JSON with status, ig_media_id, creation_ids, and any error_message."
+            f"{action_instruction}"
         ),
         expected_output="A PublishResultOutput JSON object.",
         agent=agent,

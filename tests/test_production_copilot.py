@@ -267,3 +267,36 @@ def test_copilot_auto_publish_and_daily_autopilot_flow(prod_client: TestClient) 
     auto_res = run_autonomous_post(topic=topic)
     assert str(auto_res["status"]) in ("PUBLISHED", "PostStatus.PUBLISHED")
     assert auto_res["ig_media_id"] is not None
+
+
+def test_approve_publish_calls_instagram_api_exactly_once(
+    prod_client: TestClient, monkeypatch
+) -> None:
+    """Even if Publisher Crew runs with its tools attached, live IG publish executes once."""
+    from tools.instagram_api import InstagramClient
+
+    publish_calls: list[str] = []
+    orig_pub = InstagramClient.publish_single_image
+
+    def spy_publish(self, *args, **kwargs):
+        publish_calls.append(kwargs.get("image_url") or args[0])
+        return orig_pub(self, *args, **kwargs)
+
+    monkeypatch.setattr(InstagramClient, "publish_single_image", spy_publish)
+    monkeypatch.setattr(
+        "tools.instagram_tools.publish_instagram_post_tool.func",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("Crew tool should not double-publish")),
+    )
+
+    hdr = {"X-Workspace-ID": "ws_single_pub"}
+    created = prod_client.post(
+        "/posts/create",
+        json={"topic": "Single publish guard", "post_format": "single_image"},
+        headers=hdr,
+    )
+    pid = created.json()["post"]["id"]
+    prod_client.post(f"/posts/{pid}/approve", json={}, headers=hdr)
+    pub = prod_client.post(f"/posts/{pid}/publish", json={}, headers=hdr)
+    assert pub.status_code == 200
+    assert pub.json()["result"]["status"] == "PUBLISHED"
+    assert len(publish_calls) == 1

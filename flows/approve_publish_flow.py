@@ -119,7 +119,7 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
                 override_urls = [u.strip() for u in self.state.public_image_urls if u.strip()]
                 public_urls = override_urls if override_urls else [media_host.publish_file(p) for p in local_paths]
 
-                # Run Publisher Crew for observability & validation
+                # Run Publisher Crew for pre-flight validation & observability (never calls publish tool twice)
                 publisher = create_publisher_agent(llm=get_llm(temperature=0.0))
                 pub_task = create_publish_task(
                     publisher,
@@ -128,6 +128,7 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
                     caption=full_caption,
                     alt_texts=alt_texts,
                     post_format=rec.post_format,
+                    dry_plan_only=True,
                 )
                 Crew(
                     agents=[publisher],
@@ -135,6 +136,18 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
                     process=Process.sequential,
                     verbose=False,
                 ).kickoff()
+
+                if rec.status == PostStatus.PUBLISHED.value and rec.ig_media_id:
+                    out = PublishResultOutput(
+                        post_id=rec.id,
+                        status=PostStatus.PUBLISHED,
+                        dry_run=cfg.feedpilot_dry_run,
+                        ig_media_id=rec.ig_media_id,
+                        published_urls=json.loads(rec.public_urls_json or "[]"),
+                        attempts=1,
+                    )
+                    self.state.result = out
+                    return out
 
                 # Execute deterministic official Instagram API publish (or dry-run)
                 ig_client = InstagramClient(cfg)

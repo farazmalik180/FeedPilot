@@ -358,7 +358,7 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
         gen_tag = next((op for op in state.operations_applied if op.startswith("image_gen:")), "")
         visual_note = (
             "an AI-generated image"
-            if gen_tag == "image_gen:pollinations_free"
+            if gen_tag in ("image_gen:hf_flux_schnell", "image_gen:pollinations_free")
             else "Pillow-processed visual(s)"
         )
 
