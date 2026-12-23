@@ -300,3 +300,22 @@ def test_approve_publish_calls_instagram_api_exactly_once(
     assert pub.status_code == 200
     assert pub.json()["result"]["status"] == "PUBLISHED"
     assert len(publish_calls) == 1
+
+
+def test_copilot_animated_reel_end_to_end_dry_run(prod_client: TestClient) -> None:
+    hdr = {"X-Workspace-ID": "ws_reel"}
+    resp = prod_client.post(
+        "/chat",
+        json={
+            "message": "Create an animated reel about AI agents types and future use",
+            "auto_publish": True,
+        },
+        headers=hdr,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["intent"] == "create_post"
+    assert body["post"]["post_format"] == "reel"
+    assert body["post"]["status"] == "PUBLISHED"
+    assert body["post"]["image_paths"][0].endswith(".mp4")
+    assert Path(body["post"]["image_paths"][0]).exists()

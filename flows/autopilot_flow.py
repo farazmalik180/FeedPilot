@@ -40,11 +40,12 @@ def pick_daily_topic(day_of_year: Optional[int] = None) -> str:
 
 def run_autonomous_post(
     topic: Optional[str] = None,
-    aspect_ratio: AspectRatio = AspectRatio.PORTRAIT,
+    aspect_ratio: AspectRatio = AspectRatio.STORY_REEL,
     watermark_text: Optional[str] = None,
     language: str = "English",
+    post_format: str = "reel",
 ) -> dict[str, Any]:
-    """Create a post with AI visual + compliance check and auto-publish if compliant."""
+    """Create a post with AI visual/Reel + compliance check and auto-publish if compliant."""
     cfg = get_settings()
     init_db(cfg.database_url)
     rt = get_runtime_config()
@@ -55,7 +56,7 @@ def run_autonomous_post(
     brief = PostBriefInput(
         topic=chosen_topic[:200],
         goal="educate audience with clear insights and earn saves",
-        post_format="single_image",
+        post_format=post_format,  # type: ignore[arg-type]
         aspect_ratio=aspect_ratio,
         watermark_text=handle_mark,
         language=language or rt.language or "English",

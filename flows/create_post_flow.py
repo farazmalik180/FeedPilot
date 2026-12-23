@@ -26,6 +26,7 @@ from models.schemas import (
 )
 from tools.image_gen import build_image_prompt, generate_free_ai_image
 from tools.llm_provider import get_llm, reset_trace_context, set_trace_context
+from tools.reel_animator import create_animated_reel
 from tools.runtime_context import get_runtime_config
 from tools.visual_engine import (
     add_text_overlay,
@@ -68,6 +69,56 @@ class CreatePostFlow(Flow[CreatePostState]):
         raw_paths = list(self.state.brief.image_paths)
         ops: list[str] = []
         ratio = self.state.brief.aspect_ratio.value
+
+        if self.state.brief.post_format == "reel":
+            ws_settings = get_workspace_settings(cfg.database_url, rt.workspace_id)
+            niche = ws_settings.get("niche") or cfg.feedpilot_default_niche
+            if not raw_paths:
+                scene_cues = [
+                    "futuristic AI agent core architecture, glowing neural nodes, clean 3D studio render",
+                    "autonomous AI software agent orchestrating tools and workflows on holographic displays",
+                    "next-generation multi-agent collaboration in a sleek modern tech workspace",
+                ]
+                scene_srcs: list[str] = []
+                for idx_s, cue in enumerate(scene_cues):
+                    sc_prompt = build_image_prompt(
+                        f"{self.state.brief.topic} — {cue}",
+                        niche=niche,
+                        overlay_text="",
+                    )
+                    sp, src_tag = generate_free_ai_image(
+                        sc_prompt,
+                        f"{cfg.local_media_dir}/reel_scene_{self.state.run_id}_{idx_s + 1}.jpg",
+                        aspect_ratio="9:16",
+                        dry_run=eff_dry,
+                        seed=101 + idx_s * 101,
+                        subtitle=f"AI Agents Scene {idx_s + 1}",
+                    )
+                    raw_paths.append(sp)
+                    scene_srcs.append(src_tag)
+                ops.append(f"image_gen:{scene_srcs[0]}")
+            else:
+                ops.append("uploaded_reel_scenes")
+
+            topic_short = self.state.brief.topic.strip()
+            scene_captions = [
+                topic_short[:48] or "How AI Agents Work",
+                "Real-World Workflows",
+                "The Autonomous Future",
+            ]
+            reel_mp4 = create_animated_reel(
+                scene_paths=raw_paths,
+                scene_captions=scene_captions,
+                output_path=f"{cfg.local_media_dir}/reel_{self.state.run_id}.mp4",
+                watermark_text=self.state.brief.watermark_text,
+                seconds_per_scene=0.5 if eff_dry else 2.5,
+                fps=12 if eff_dry else 24,
+            )
+            ops.append("reel_animation:9x16_mp4")
+            self.state.processed_image_paths = [reel_mp4]
+            self.state.operations_applied = ops
+            return self.state.run_id
+
         if not raw_paths:
             ws_settings = get_workspace_settings(cfg.database_url, rt.workspace_id)
             niche = ws_settings.get("niche") or cfg.feedpilot_default_niche

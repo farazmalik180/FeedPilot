@@ -152,7 +152,18 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
                 # Execute deterministic official Instagram API publish (or dry-run)
                 ig_client = InstagramClient(cfg)
                 try:
-                    if rec.post_format == "carousel" or len(public_urls) > 1:
+                    is_reel = rec.post_format == "reel" or (
+                        len(public_urls) == 1
+                        and public_urls[0].lower().split("?")[0].endswith(".mp4")
+                    )
+                    if is_reel:
+                        if not public_urls:
+                            raise InstagramAPIError("No Reel video available to publish.")
+                        api_res = ig_client.publish_reel(
+                            video_url=public_urls[0],
+                            caption=full_caption,
+                        )
+                    elif rec.post_format == "carousel" or len(public_urls) > 1:
                         api_res = ig_client.publish_carousel(
                             image_urls=public_urls,
                             caption=full_caption,

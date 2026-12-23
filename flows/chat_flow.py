@@ -109,8 +109,13 @@ def _heuristic_classify(
             assistant_reply=f"Building a tailored brand profile and 7-day calendar for {handle} in {niche}.",
         )
 
-    if re.search(r"\b(draft|write|create|make|post|carousel|caption|reel|image|photo)\b", lower):
-        fmt = "carousel" if "carousel" in lower else "single_image"
+    if re.search(r"\b(draft|write|create|make|generate|post|carousel|caption|reel|animation|animated|video|motion|image|photo)\b", lower):
+        if re.search(r"\b(reel|animation|animated|video|motion)\b", lower):
+            fmt = "reel"
+        elif "carousel" in lower:
+            fmt = "carousel"
+        else:
+            fmt = "single_image"
         sponsored = (
             sponsored_override
             if sponsored_override is not None
@@ -197,7 +202,8 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
                 "You are FeedPilot Copilot's intent router. Classify the user's message into one intent:\n"
                 "- 'onboarding': user wants a brand profile, niche strategy, or 7-day calendar.\n"
                 "- 'create_post': user wants to create, draft, make, write, or generate a new post, feed post, caption, carousel, "
-                "or uploaded image post — EVEN IF they also mention 'publish' or 'post it on my feed'. "
+                "animated reel/video, or uploaded image post — EVEN IF they also mention 'publish' or 'post it on my feed'. "
+                "Set post_format='reel' if they ask for a reel, video, or animation; 'carousel' for multi-slide; else 'single_image'. "
                 "FeedPilot creates the draft and stages it on the HITL approval card.\n"
                 "- 'engage_comments': user wants to fetch, check, or draft replies to Instagram comments.\n"
                 "- 'weekly_report': user wants Instagram analytics, insights, or a weekly summary.\n"
@@ -319,6 +325,11 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
         lang = rt.language or ws_settings.get("language") or "English"
         handle = ws_settings.get("account_handle") or cls.account_handle or ""
 
+        eff_aspect = (
+            AspectRatio.STORY_REEL
+            if cls.post_format == "reel"
+            else self.state.request.aspect_ratio
+        )
         brief = PostBriefInput(
             topic=cls.topic or self.state.request.message[:180],
             goal=cls.goal,
@@ -326,7 +337,7 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
             is_sponsored=cls.is_sponsored,
             sponsored_partner=cls.sponsored_partner,
             image_paths=self.state.request.image_paths,
-            aspect_ratio=self.state.request.aspect_ratio,
+            aspect_ratio=eff_aspect,
             overlay_text=cls.overlay_text,
             watermark_text=handle or None,
             language=lang,
@@ -356,11 +367,12 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
 
         comp_ok = bool(state.compliance_review and state.compliance_review.approved)
         gen_tag = next((op for op in state.operations_applied if op.startswith("image_gen:")), "")
-        visual_note = (
-            "an AI-generated image"
-            if gen_tag in ("image_gen:hf_flux_schnell", "image_gen:pollinations_free")
-            else "Pillow-processed visual(s)"
-        )
+        if "reel_animation:9x16_mp4" in state.operations_applied:
+            visual_note = "an animated 9:16 AI Reel (.mp4)"
+        elif gen_tag in ("image_gen:hf_flux_schnell", "image_gen:pollinations_free"):
+            visual_note = "an AI-generated image"
+        else:
+            visual_note = "Pillow-processed visual(s)"
 
         publish_dict: Optional[dict[str, Any]] = None
         requires_hitl = True

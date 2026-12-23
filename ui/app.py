@@ -235,7 +235,10 @@ def _render_post_approval_card(post: dict[str, Any], key_prefix: str = "queue") 
             for idx, p in enumerate(img_paths):
                 alt = alt_texts[idx] if idx < len(alt_texts) else f"Post #{pid} visual {idx + 1}"
                 if Path(p).exists():
-                    cols[idx % len(cols)].image(p, caption=f"Asset {idx + 1}", alt=alt)
+                    if str(p).lower().endswith(".mp4"):
+                        cols[idx % len(cols)].video(p)
+                    else:
+                        cols[idx % len(cols)].image(p, caption=f"Asset {idx + 1}", alt=alt)
 
         variants = post.get("captions", {}).get("variants", [])
         if variants:
@@ -597,11 +600,14 @@ if backend_online:
                         if vis_imgs:
                             img_cols = st.columns(len(vis_imgs))
                             for i, img_p in enumerate(vis_imgs):
-                                img_cols[i].image(
-                                    img_p,
-                                    width=280,
-                                    alt=f"Generated Instagram visual {i + 1}",
-                                )
+                                if str(img_p).lower().endswith(".mp4"):
+                                    img_cols[i].video(img_p)
+                                else:
+                                    img_cols[i].image(
+                                        img_p,
+                                        width=280,
+                                        alt=f"Generated Instagram visual {i + 1}",
+                                    )
 
             with st.expander("Attach image(s) or post options for next message"):
                 chat_uploads = st.file_uploader(
@@ -717,7 +723,7 @@ if backend_online:
             topic = st.text_input("Post topic", value="5-step checklist for reliable multi-agent workflows")
             col1, col2, col3 = st.columns(3)
             goal = col1.text_input("Goal", value="earn saves and thoughtful comments")
-            post_format = col2.selectbox("Format", ["single_image", "carousel"])
+            post_format = col2.selectbox("Format", ["single_image", "carousel", "reel"])
             aspect_ratio = col3.selectbox("Aspect ratio", ["4:5", "1:1", "9:16"])
 
             c1, c2, c3 = st.columns(3)

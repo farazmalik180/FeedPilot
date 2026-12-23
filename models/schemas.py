@@ -68,7 +68,7 @@ class ContentCalendarItem(BaseModel):
 
     day: int = Field(..., ge=1, le=7)
     pillar: str = Field(..., min_length=2)
-    post_format: Literal["single_image", "carousel"] = "single_image"
+    post_format: Literal["single_image", "carousel", "reel"] = "single_image"
     topic: str = Field(..., min_length=3)
     hook_idea: str = Field(..., min_length=3)
     call_to_action: str = Field(..., min_length=2)
@@ -94,7 +94,7 @@ class PostBriefInput(BaseModel):
 
     topic: str = Field(..., min_length=3)
     goal: str = Field(default="engagement")
-    post_format: Literal["single_image", "carousel"] = "single_image"
+    post_format: Literal["single_image", "carousel", "reel"] = "single_image"
     is_sponsored: bool = Field(default=False, description="Requires #ad disclosure if true")
     sponsored_partner: Optional[str] = None
     image_paths: list[str] = Field(default_factory=list, description="Local image file paths")
@@ -384,7 +384,7 @@ class ChatIntentClassification(BaseModel):
     niche: Optional[str] = None
     topic: Optional[str] = None
     goal: str = "earn saves and meaningful comments"
-    post_format: Literal["single_image", "carousel"] = "single_image"
+    post_format: Literal["single_image", "carousel", "reel"] = "single_image"
     is_sponsored: bool = False
     sponsored_partner: Optional[str] = None
     overlay_text: Optional[str] = None

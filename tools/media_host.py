@@ -82,7 +82,13 @@ class S3MediaHost:
         if not src.exists():
             raise FileNotFoundError(f"Media file not found: {local_path}")
         key = f"feedpilot/{uuid.uuid4().hex[:10]}_{src.name}"
-        content_type = "image/png" if src.suffix.lower() == ".png" else "image/jpeg"
+        ext = src.suffix.lower()
+        if ext == ".mp4":
+            content_type = "video/mp4"
+        elif ext == ".png":
+            content_type = "image/png"
+        else:
+            content_type = "image/jpeg"
         self._client.upload_file(
             str(src),
             self.bucket_name,

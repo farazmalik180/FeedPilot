@@ -365,6 +365,58 @@ class InstagramClient:
 
         return self._with_retries(_do_publish, max_retries=max_retries)
 
+    def publish_reel(
+        self,
+        video_url: str,
+        caption: str,
+        share_to_feed: bool = True,
+        max_retries: int = 3,
+    ) -> dict[str, Any]:
+        """Publish a vertical 9:16 MP4 Reel using media_type=REELS + container polling."""
+        if self.dry_run:
+            creation_id = f"dry_reel_{uuid.uuid4().hex[:10]}"
+            media_id = f"dry_media_{uuid.uuid4().hex[:10]}"
+            self._dry_store.published_media.append(
+                {
+                    "id": media_id,
+                    "creation_id": creation_id,
+                    "media_type": "REELS",
+                    "video_url": video_url,
+                    "caption": caption,
+                    "dry_run": True,
+                }
+            )
+            return {
+                "ig_media_id": media_id,
+                "creation_ids": [creation_id],
+                "attempts": 1,
+                "dry_run": True,
+            }
+
+        self._validate_public_url(video_url)
+        ig_user_id = self._require_user_id()
+
+        def _do_publish() -> dict[str, Any]:
+            payload: dict[str, Any] = {
+                "media_type": "REELS",
+                "video_url": video_url,
+                "caption": caption,
+                "share_to_feed": share_to_feed,
+            }
+            container = self._request("POST", f"{ig_user_id}/media", json_body=payload)
+            creation_id = container["id"]
+            self._wait_for_container(creation_id, polls=20, delay=3.0)
+            published = self._request(
+                "POST", f"{ig_user_id}/media_publish", json_body={"creation_id": creation_id}
+            )
+            return {
+                "ig_media_id": published["id"],
+                "creation_ids": [creation_id],
+                "dry_run": False,
+            }
+
+        return self._with_retries(_do_publish, max_retries=max_retries)
+
     def publish_carousel(
         self,
         image_urls: list[str],

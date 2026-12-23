@@ -290,3 +290,66 @@ def test_free_ai_image_generation_live_and_fallback(tmp_path: Path) -> None:
     )
     assert src_fb == "pillow_fallback"
     assert Path(p_fb).exists()
+
+
+def test_animated_reel_generation_s3_and_publish_reel(tmp_path: Path, monkeypatch) -> None:
+    import json
+    from tools.reel_animator import create_animated_reel
+
+    s1 = create_sample_image(str(tmp_path / "r1.jpg"), title="Scene 1")
+    s2 = create_sample_image(str(tmp_path / "r2.jpg"), title="Scene 2")
+    mp4_path = create_animated_reel(
+        [s1, s2],
+        ["Types of AI Agents", "Real-World Deployments"],
+        str(tmp_path / "anim.mp4"),
+        watermark_text="@agenticai470",
+        seconds_per_scene=0.5,
+        fps=12,
+        width=360,
+        height=640,
+    )
+    assert Path(mp4_path).exists()
+    assert Path(mp4_path).stat().st_size > 1000
+
+    uploaded_ctypes: list[str] = []
+
+    class FakeS3:
+        def upload_file(self, Filename, Bucket, Key, ExtraArgs=None):
+            uploaded_ctypes.append((ExtraArgs or {}).get("ContentType", ""))
+
+    monkeypatch.setattr("tools.media_host.boto3.client", lambda *a, **kw: FakeS3())
+    s3_host = S3MediaHost(
+        bucket_name="b",
+        access_key_id="a",
+        secret_access_key="s",
+        region="us-east-1",
+        public_base_url="https://cdn.example.com",
+    )
+    mp4_url = s3_host.publish_file(mp4_path)
+    assert mp4_url.endswith(".mp4")
+    assert uploaded_ctypes == ["video/mp4"]
+
+    # Mocked live Reel publish payload check
+    seen_payloads: list[dict] = []
+
+    def reel_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/media") and request.method == "POST":
+            seen_payloads.append(json.loads(request.content.decode()))
+            return httpx.Response(200, json={"id": "reel_cont_1"})
+        if request.url.path.endswith("/reel_cont_1"):
+            return httpx.Response(200, json={"status_code": "FINISHED"})
+        if request.url.path.endswith("/media_publish"):
+            return httpx.Response(200, json={"id": "ig_reel_777"})
+        return httpx.Response(404, json={"error": {"message": "Not found"}})
+
+    live_cfg = Settings(
+        FEEDPILOT_DRY_RUN=False,
+        INSTAGRAM_ACCESS_TOKEN="IGAA_reel_tok",
+        INSTAGRAM_USER_ID="1784140000",
+    )
+    client = InstagramClient(live_cfg, http_client=httpx.Client(transport=httpx.MockTransport(reel_handler)))
+    res = client.publish_reel("https://cdn.example.com/feedpilot/anim.mp4", "Watch AI Agents")
+    assert res["ig_media_id"] == "ig_reel_777"
+    assert seen_payloads[0]["media_type"] == "REELS"
+    assert seen_payloads[0]["video_url"] == "https://cdn.example.com/feedpilot/anim.mp4"
+    assert seen_payloads[0]["share_to_feed"] is True
