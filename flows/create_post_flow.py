@@ -39,6 +39,45 @@ from tools.visual_engine import (
 MAX_COMPLIANCE_REVISIONS = 2
 
 
+def _draft_reel_narration(
+    topic: str,
+    goal: str,
+    language: str,
+    eff_dry: bool,
+    has_groq_key: bool,
+) -> str:
+    """Draft a crisp 20-25 word spoken voiceover script for animated Reels."""
+    fallback = (
+        f"{topic}. "
+        "Autonomous AI agents perceive context, plan steps, and take real action across your workflow. "
+        "Follow for daily practical AI insights."
+    )
+    if eff_dry or not has_groq_key:
+        return fallback
+    try:
+        resp = get_llm(temperature=0.4).call(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Write a natural 20 to 25 word spoken Instagram Reel voiceover script in the requested language. "
+                        "Return ONLY plain spoken sentences with no hashtags, emojis, or stage directions."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"Language: {language}\nTopic: {topic}\nGoal: {goal}",
+                },
+            ]
+        )
+        cleaned = str(resp).strip().strip('"').strip("'")
+        if cleaned and not cleaned.startswith("{"):
+            return cleaned[:320]
+    except Exception:
+        pass
+    return fallback
+
+
 class CreatePostState(BaseModel):
     """Typed Pydantic state for CreatePostFlow."""
 
@@ -106,6 +145,13 @@ class CreatePostFlow(Flow[CreatePostState]):
                 "Real-World Workflows",
                 "The Autonomous Future",
             ]
+            narration = _draft_reel_narration(
+                topic=topic_short or "How AI Agents Work",
+                goal=self.state.brief.goal,
+                language=self.state.brief.language,
+                eff_dry=eff_dry,
+                has_groq_key=bool(rt.groq_api_key or cfg.groq_api_key),
+            )
             reel_mp4 = create_animated_reel(
                 scene_paths=raw_paths,
                 scene_captions=scene_captions,
@@ -113,8 +159,12 @@ class CreatePostFlow(Flow[CreatePostState]):
                 watermark_text=self.state.brief.watermark_text,
                 seconds_per_scene=0.5 if eff_dry else 2.5,
                 fps=12 if eff_dry else 24,
+                narration_text=narration,
+                language=self.state.brief.language,
+                enable_tts=not eff_dry,
             )
             ops.append("reel_animation:9x16_mp4")
+            ops.append("reel_audio:voiceover_and_ambient" if not eff_dry else "reel_audio:ambient_synth")
             self.state.processed_image_paths = [reel_mp4]
             self.state.operations_applied = ops
             return self.state.run_id

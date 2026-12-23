@@ -311,6 +311,14 @@ def test_animated_reel_generation_s3_and_publish_reel(tmp_path: Path, monkeypatc
     assert Path(mp4_path).exists()
     assert Path(mp4_path).stat().st_size > 1000
 
+    import subprocess
+    import imageio_ffmpeg
+
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    probe = subprocess.run([ffmpeg_exe, "-i", mp4_path], capture_output=True, text=True, check=False)
+    assert "Video: h264" in probe.stderr
+    assert "Audio: aac" in probe.stderr
+
     uploaded_ctypes: list[str] = []
 
     class FakeS3:
@@ -353,3 +361,55 @@ def test_animated_reel_generation_s3_and_publish_reel(tmp_path: Path, monkeypatc
     assert seen_payloads[0]["media_type"] == "REELS"
     assert seen_payloads[0]["video_url"] == "https://cdn.example.com/feedpilot/anim.mp4"
     assert seen_payloads[0]["share_to_feed"] is True
+
+
+def test_reel_audio_voiceover_and_ambient_mix(tmp_path: Path, monkeypatch) -> None:
+    import subprocess
+    import imageio_ffmpeg
+    from tools.reel_animator import create_animated_reel, generate_ambient_synth_wav
+
+    amb = generate_ambient_synth_wav(1.2, str(tmp_path / "amb.wav"))
+    assert Path(amb).exists()
+    assert Path(amb).read_bytes()[:4] == b"RIFF"
+
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+
+    def fake_tts(narration_text: str, language: str, dest_mp3: str) -> str:
+        subprocess.run(
+            [
+                ffmpeg_exe,
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=frequency=520:duration=1.1",
+                "-c:a",
+                "libmp3lame",
+                dest_mp3,
+            ],
+            check=True,
+            capture_output=True,
+        )
+        return dest_mp3
+
+    monkeypatch.setattr("tools.reel_animator._synthesize_voiceover", fake_tts)
+
+    s1 = create_sample_image(str(tmp_path / "v1.jpg"), title="Scene 1")
+    s2 = create_sample_image(str(tmp_path / "v2.jpg"), title="Scene 2")
+    mp4_path = create_animated_reel(
+        [s1, s2],
+        ["Hook", "Payoff"],
+        str(tmp_path / "voiced.mp4"),
+        watermark_text="@agenticai470",
+        seconds_per_scene=0.5,
+        fps=12,
+        width=360,
+        height=640,
+        narration_text="AI agents automate repetitive tasks quickly.",
+        language="Urdu",
+        enable_tts=True,
+    )
+    assert Path(mp4_path).exists()
+    probe = subprocess.run([ffmpeg_exe, "-i", mp4_path], capture_output=True, text=True, check=False)
+    assert "Video: h264" in probe.stderr
+    assert "Audio: aac" in probe.stderr
