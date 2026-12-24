@@ -413,3 +413,36 @@ def test_reel_audio_voiceover_and_ambient_mix(tmp_path: Path, monkeypatch) -> No
     probe = subprocess.run([ffmpeg_exe, "-i", mp4_path], capture_output=True, text=True, check=False)
     assert "Video: h264" in probe.stderr
     assert "Audio: aac" in probe.stderr
+
+
+def test_reel_storyboard_and_subtitled_scenes(tmp_path: Path) -> None:
+    import subprocess
+    import imageio_ffmpeg
+    from flows.create_post_flow import _fallback_reel_storyboard
+    from tools.reel_animator import create_animated_reel
+
+    sb = _fallback_reel_storyboard("Autonomous AI Agents")
+    assert len(sb.scenes) == 6
+    assert len(sb.narration.split()) >= 100
+    assert all(sc.takeaway and sc.badge and sc.title for sc in sb.scenes)
+
+    imgs = [create_sample_image(str(tmp_path / f"sc_{i}.jpg"), title=sc.title) for i, sc in enumerate(sb.scenes)]
+    mp4 = create_animated_reel(
+        scene_paths=imgs,
+        scene_captions=[sc.title for sc in sb.scenes],
+        scene_subtitles=[sc.takeaway for sc in sb.scenes],
+        scene_badges=[sc.badge for sc in sb.scenes],
+        output_path=str(tmp_path / "story_6.mp4"),
+        watermark_text="@agenticai470",
+        seconds_per_scene=0.35,
+        fps=10,
+        width=360,
+        height=640,
+        narration_text=sb.narration,
+        enable_tts=False,
+    )
+    assert Path(mp4).exists()
+    ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+    probe = subprocess.run([ffmpeg_exe, "-i", mp4], capture_output=True, text=True, check=False)
+    assert "Video: h264" in probe.stderr
+    assert "Audio: aac" in probe.stderr

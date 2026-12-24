@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import uuid
 from typing import Optional
@@ -39,43 +40,115 @@ from tools.visual_engine import (
 MAX_COMPLIANCE_REVISIONS = 2
 
 
-def _draft_reel_narration(
+class ReelScene(BaseModel):
+    """Single chapter slide inside a ~1-minute educational Reel."""
+
+    badge: str = Field(..., min_length=2, max_length=32)
+    title: str = Field(..., min_length=3, max_length=55)
+    takeaway: str = Field(..., min_length=8, max_length=150)
+    visual_cue: str = Field(..., min_length=8, max_length=180)
+
+
+class ReelStoryboard(BaseModel):
+    """Structured ~55-60s 6-chapter educational Reel storyboard."""
+
+    narration: str = Field(..., min_length=120, max_length=1800)
+    scenes: list[ReelScene] = Field(..., min_length=6, max_length=6)
+
+
+def _fallback_reel_storyboard(topic: str) -> ReelStoryboard:
+    """Deterministic 6-chapter informative ~1-minute fallback storyboard."""
+    short = (topic or "Autonomous AI Agents").strip()[:48]
+    return ReelStoryboard(
+        narration=(
+            f"Ever wondered how {short} actually works under the hood? "
+            "Unlike traditional software that follows rigid scripts, an AI agent continuously perceives its environment, "
+            "reasons through complex goals, and decides its next step dynamically. "
+            "At the core is a feedback loop connecting large language models with persistent memory and external tools. "
+            "There are five major tiers: simple reflex agents, model-based planners, goal-driven systems, utility optimizers, and self-improving learning agents. "
+            "In production today, multi-agent crews write software, triage customer support tickets, audit compliance rules, and automate daily research across live APIs. "
+            "Strict human-in-the-loop checkpoints and prompt-injection defenses keep those autonomous actions safe and verifiable. "
+            "Follow now for daily clear breakdowns on real-world AI workflows you can build today."
+        ),
+        scenes=[
+            ReelScene(
+                badge="01 / 06  |  THE HOOK",
+                title=short,
+                takeaway="Moving beyond static prompts to goal-driven digital teammates.",
+                visual_cue="glowing futuristic AI core awakening in dark 3D obsidian studio",
+            ),
+            ReelScene(
+                badge="02 / 06  |  CORE LOOP",
+                title="Perceive, Plan & Act",
+                takeaway="Agents observe context, break big goals into steps, and iterate.",
+                visual_cue="neural network feedback loop connecting data nodes and luminous pipelines",
+            ),
+            ReelScene(
+                badge="03 / 06  |  TOOL USE",
+                title="Live API & Memory Access",
+                takeaway="Connected to calendars, databases, code runners, and external APIs.",
+                visual_cue="holographic developer console linking APIs databases and cloud servers",
+            ),
+            ReelScene(
+                badge="04 / 06  |  MULTI-AGENT",
+                title="Specialized Agent Crews",
+                takeaway="Planner, writer, reviewer, and publisher agents cross-check each output.",
+                visual_cue="team of sleek minimalist robotic nodes collaborating around holographic table",
+            ),
+            ReelScene(
+                badge="05 / 06  |  GUARDRAILS",
+                title="Safety & Human Oversight",
+                takeaway="Sanitized inputs and explicit approval gates prevent costly errors.",
+                visual_cue="digital shield cybersecurity verification lock glowing indigo neon",
+            ),
+            ReelScene(
+                badge="06 / 06  |  THE FUTURE",
+                title="Always-On Workflows",
+                takeaway="Save this breakdown and follow for daily practical AI engineering.",
+                visual_cue="modern autonomous workstation glowing sunrise city horizon",
+            ),
+        ],
+    )
+
+
+def _draft_reel_storyboard(
     topic: str,
     goal: str,
     language: str,
     eff_dry: bool,
     has_groq_key: bool,
-) -> str:
-    """Draft a crisp 20-25 word spoken voiceover script for animated Reels."""
-    fallback = (
-        f"{topic}. "
-        "Autonomous AI agents perceive context, plan steps, and take real action across your workflow. "
-        "Follow for daily practical AI insights."
-    )
+) -> ReelStoryboard:
+    """Draft a rich 6-chapter ~55-60 second educational Reel storyboard via Groq."""
+    fallback = _fallback_reel_storyboard(topic)
     if eff_dry or not has_groq_key:
         return fallback
     try:
-        resp = get_llm(temperature=0.4).call(
+        resp = get_llm(temperature=0.45).call(
             [
                 {
                     "role": "system",
                     "content": (
-                        "Write a natural 20 to 25 word spoken Instagram Reel voiceover script in the requested language. "
-                        "Return ONLY plain spoken sentences with no hashtags, emojis, or stage directions."
+                        "You script deeply informative 1-minute vertical Instagram Reels. "
+                        "Write a cohesive spoken narration of 135 to 160 words (about 55 to 60 seconds spoken aloud) in the requested language, "
+                        "structured clearly across 6 sequential educational chapters (Hook, Core Mechanism, Breakdown/How It Works, "
+                        "Real-World Impact, Guardrails/Best Practices, Future & Call-to-Action). "
+                        "Return natural spoken prose with NO emojis, hashtags, or stage directions in `narration`. "
+                        "Provide exactly 6 matching `scenes` entries, each with a punchy 2-5 word `title`, a concrete educational `takeaway` (10-16 words), "
+                        "a short uppercase `badge` like '01 / 06  |  THE HOOK', and a vivid `visual_cue` for 3D image generation."
                     ),
                 },
                 {
                     "role": "user",
                     "content": f"Language: {language}\nTopic: {topic}\nGoal: {goal}",
                 },
-            ]
+            ],
+            response_model=ReelStoryboard,
         )
-        cleaned = str(resp).strip().strip('"').strip("'")
-        if cleaned and not cleaned.startswith("{"):
-            return cleaned[:320]
+        if isinstance(resp, ReelStoryboard) and len(resp.scenes) == 6:
+            return resp
+        return ReelStoryboard.model_validate(resp)
     except Exception:
-        pass
-    return fallback
+        return fallback
 
 
 class CreatePostState(BaseModel):
@@ -112,58 +185,67 @@ class CreatePostFlow(Flow[CreatePostState]):
         if self.state.brief.post_format == "reel":
             ws_settings = get_workspace_settings(cfg.database_url, rt.workspace_id)
             niche = ws_settings.get("niche") or cfg.feedpilot_default_niche
-            if not raw_paths:
-                scene_cues = [
-                    "futuristic AI agent core architecture, glowing neural nodes, clean 3D studio render",
-                    "autonomous AI software agent orchestrating tools and workflows on holographic displays",
-                    "next-generation multi-agent collaboration in a sleek modern tech workspace",
-                ]
-                scene_srcs: list[str] = []
-                for idx_s, cue in enumerate(scene_cues):
-                    sc_prompt = build_image_prompt(
-                        f"{self.state.brief.topic} — {cue}",
-                        niche=niche,
-                        overlay_text="",
-                    )
-                    sp, src_tag = generate_free_ai_image(
-                        sc_prompt,
-                        f"{cfg.local_media_dir}/reel_scene_{self.state.run_id}_{idx_s + 1}.jpg",
-                        aspect_ratio="9:16",
-                        dry_run=eff_dry,
-                        seed=101 + idx_s * 101,
-                        subtitle=f"AI Agents Scene {idx_s + 1}",
-                    )
-                    raw_paths.append(sp)
-                    scene_srcs.append(src_tag)
-                ops.append(f"image_gen:{scene_srcs[0]}")
-            else:
-                ops.append("uploaded_reel_scenes")
-
-            topic_short = self.state.brief.topic.strip()
-            scene_captions = [
-                topic_short[:48] or "How AI Agents Work",
-                "Real-World Workflows",
-                "The Autonomous Future",
-            ]
-            narration = _draft_reel_narration(
-                topic=topic_short or "How AI Agents Work",
+            topic_short = self.state.brief.topic.strip() or "How AI Agents Work"
+            storyboard = _draft_reel_storyboard(
+                topic=topic_short,
                 goal=self.state.brief.goal,
                 language=self.state.brief.language,
                 eff_dry=eff_dry,
                 has_groq_key=bool(rt.groq_api_key or cfg.groq_api_key),
             )
+
+            if not raw_paths:
+                def _render_scene(idx_s: int, sc: ReelScene) -> tuple[str, str]:
+                    sc_prompt = build_image_prompt(
+                        f"{self.state.brief.topic} — {sc.visual_cue}",
+                        niche=niche,
+                        overlay_text="",
+                    )
+                    return generate_free_ai_image(
+                        sc_prompt,
+                        f"{cfg.local_media_dir}/reel_scene_{self.state.run_id}_{idx_s + 1}.jpg",
+                        aspect_ratio="9:16",
+                        dry_run=eff_dry,
+                        seed=101 + idx_s * 101,
+                        subtitle=sc.title,
+                    )
+
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    results = list(
+                        pool.map(
+                            lambda pair: _render_scene(pair[0], pair[1]),
+                            enumerate(storyboard.scenes),
+                        )
+                    )
+                raw_paths = [p for p, _ in results]
+                scene_srcs = [src for _, src in results]
+                ops.append(f"image_gen:{scene_srcs[0]}")
+            else:
+                ops.append("uploaded_reel_scenes")
+
+            n_scenes = len(raw_paths)
+            scenes_meta = storyboard.scenes[:n_scenes]
+            scene_captions = [s.title for s in scenes_meta]
+            scene_subtitles = [s.takeaway for s in scenes_meta]
+            scene_badges = [s.badge for s in scenes_meta]
+
             reel_mp4 = create_animated_reel(
                 scene_paths=raw_paths,
                 scene_captions=scene_captions,
+                scene_subtitles=scene_subtitles,
+                scene_badges=scene_badges,
                 output_path=f"{cfg.local_media_dir}/reel_{self.state.run_id}.mp4",
                 watermark_text=self.state.brief.watermark_text,
-                seconds_per_scene=0.5 if eff_dry else 2.5,
-                fps=12 if eff_dry else 24,
-                narration_text=narration,
+                seconds_per_scene=0.35 if eff_dry else 9.0,
+                fps=10 if eff_dry else 15,
+                width=480 if eff_dry else 720,
+                height=854 if eff_dry else 1280,
+                narration_text=storyboard.narration,
                 language=self.state.brief.language,
                 enable_tts=not eff_dry,
             )
             ops.append("reel_animation:9x16_mp4")
+            ops.append("reel_story:6_chapters_1min")
             ops.append("reel_audio:voiceover_and_ambient" if not eff_dry else "reel_audio:ambient_synth")
             self.state.processed_image_paths = [reel_mp4]
             self.state.operations_applied = ops
