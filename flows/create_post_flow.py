@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
 import uuid
 from typing import Optional
 from crewai import Crew, Process
@@ -183,6 +184,17 @@ class CreatePostFlow(Flow[CreatePostState]):
         ratio = self.state.brief.aspect_ratio.value
 
         if self.state.brief.post_format == "reel":
+            if (
+                len(raw_paths) == 1
+                and str(raw_paths[0]).lower().endswith(".mp4")
+                and Path(raw_paths[0]).exists()
+            ):
+                ops.append("reel_animation:9x16_mp4")
+                ops.append("reel_audio:voiceover_and_ambient" if not eff_dry else "reel_audio:ambient_synth")
+                self.state.processed_image_paths = [str(raw_paths[0])]
+                self.state.operations_applied = ops
+                return self.state.run_id
+
             ws_settings = get_workspace_settings(cfg.database_url, rt.workspace_id)
             niche = ws_settings.get("niche") or cfg.feedpilot_default_niche
             topic_short = self.state.brief.topic.strip() or "How AI Agents Work"
@@ -389,6 +401,16 @@ class CreatePostFlow(Flow[CreatePostState]):
             ):
                 self.state.revision_count += 1
                 feedback = self.state.compliance_review.revision_instructions
+                if self.state.caption_set and self.state.caption_set.variants:
+                    prev_excerpt = " | ".join(
+                        v.full_caption[:140].replace("\n", " ")
+                        for v in self.state.caption_set.variants
+                    )
+                    feedback = (
+                        f"{feedback}\n"
+                        "Rewrite calmly with zero clickbait or hype; fix this prior draft:\n"
+                        f"{prev_excerpt}"
+                    )
                 rev_task = create_caption_task(
                     writer,
                     self.state.brief,

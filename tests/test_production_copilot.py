@@ -319,3 +319,83 @@ def test_copilot_animated_reel_end_to_end_dry_run(prod_client: TestClient) -> No
     assert body["post"]["status"] == "PUBLISHED"
     assert body["post"]["image_paths"][0].endswith(".mp4")
     assert Path(body["post"]["image_paths"][0]).exists()
+
+
+def test_autopilot_retries_calmly_after_blocked_compliance(
+    prod_client: TestClient, monkeypatch, tmp_path: Path
+) -> None:
+    """If pass 1 fails compliance, run_autonomous_post retries once calmly reusing rendered MP4."""
+    from types import SimpleNamespace
+    from flows import autopilot_flow
+    from models.schemas import ComplianceIssue, ComplianceReviewOutput
+
+    fake_mp4 = tmp_path / "cached_reel.mp4"
+    fake_mp4.write_bytes(b"ftypmp42")
+    calls: list[list[str]] = []
+
+    def fake_create(brief):
+        calls.append(list(brief.image_paths))
+        ok = len(calls) >= 2
+        return SimpleNamespace(
+            run_id=f"run_{len(calls)}",
+            post_id=100 + len(calls),
+            processed_image_paths=[str(fake_mp4)],
+            compliance_review=ComplianceReviewOutput(
+                approved=ok,
+                risk_score=0 if ok else 40,
+                issues=(
+                    []
+                    if ok
+                    else [
+                        ComplianceIssue(
+                            category="tone",
+                            severity="low",
+                            description="Clickbait tone",
+                            suggested_fix="Use calm factual language.",
+                        )
+                    ]
+                ),
+                revision_instructions="" if ok else "Use neutral facts.",
+                summary="Approved" if ok else "Blocked",
+            ),
+        )
+
+    monkeypatch.setattr(autopilot_flow, "run_create_post_flow", fake_create)
+    monkeypatch.setattr(
+        autopilot_flow,
+        "run_approve_publish_flow",
+        lambda post_id: SimpleNamespace(
+            run_id="pub_1",
+            result=SimpleNamespace(
+                model_dump=lambda: {
+                    "status": "PUBLISHED",
+                    "ig_media_id": "ig_retry_1",
+                    "published_urls": ["https://cdn.example.com/cached_reel.mp4"],
+                    "error_message": None,
+                }
+            ),
+        ),
+    )
+
+    from models.db import get_session, PostRecord
+
+    db_url = get_settings().database_url
+    with get_session(db_url) as s:
+        s.add(
+            PostRecord(
+                id=102,
+                workspace_id="default",
+                topic="Retry test",
+                post_format="reel",
+                selected_caption="Clean caption",
+                status="DRAFT",
+            )
+        )
+        s.commit()
+
+    res = autopilot_flow.run_autonomous_post(topic="Retry test")
+    assert len(calls) == 2
+    assert calls[0] == []
+    assert calls[1] == [str(fake_mp4)]
+    assert res["status"] == "PUBLISHED"
+    assert res["ig_media_id"] == "ig_retry_1"

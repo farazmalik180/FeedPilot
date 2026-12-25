@@ -49,8 +49,10 @@ def create_compliance_task(
             "1. Ad disclosure: when Sponsored Status is true, #ad or #sponsored MUST be clearly present.\n"
             "2. False claims: reject absolute guarantees, miracle medical claims, or get-rich-quick promises.\n"
             "3. Copyright: reject uncredited reposts or copyrighted assets.\n"
-            "4. Tone: align with brand voice.\n"
-            "If ANY issue is found, set approved=false and provide clear revision_instructions."
+            "4. Tone: align with brand voice and reject deceptive bait-and-switch clickbait. "
+            "Normal educational Instagram hooks (questions, numbered takeaways, clear practical summaries) "
+            "are valid and should be approved when truthful.\n"
+            "Only set approved=false when a real policy, disclosure, claim, copyright, or deceptive hype issue exists."
         ),
         expected_output="A ComplianceReviewOutput JSON verdict with approved flag, issues, and revision_instructions.",
         agent=agent,

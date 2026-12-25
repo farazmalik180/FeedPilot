@@ -19,9 +19,9 @@ def create_caption_writer_agent(llm=None) -> Agent:
             "storytelling, educational) tailored to the brand voice and compliance rules."
         ),
         backstory=(
-            "You are an editorial copywriter specializing in Instagram hooks, clean scannable "
-            "micro-stories, and clear calls to action. You never make fabricated claims and "
-            "always honor sponsorship disclosures (#ad) when required."
+            "You are an editorial copywriter specializing in clear educational Instagram hooks, clean scannable "
+            "micro-stories, and helpful calls to action. You avoid sensationalist clickbait or exaggerated hype, "
+            "never make fabricated claims, and always honor sponsorship disclosures (#ad) when required."
         ),
         tools=[],
         temperature=0.4,
@@ -64,6 +64,9 @@ def create_caption_task(
             f"{voice_ctx}"
             f"{revision_block}\n"
             f"Write all hooks, bodies, CTAs, and full_captions naturally in {lang}. "
+            "Keep the tone truthful, calm, practical, and free of clickbait, fake urgency, or unverified claims. "
+            "NEVER invent percentages, statistics, durations, or benchmark numbers (such as '40% faster' or 'saved 3 hours') "
+            "unless those exact figures were explicitly provided in the topic; explain real-world impact qualitatively instead. "
             "Generate exactly 3 variants labeled 'short_punchy', 'storytelling', and 'educational'. "
             "Keep every full_caption under 2200 characters."
         ),

@@ -14,8 +14,8 @@ from models.schemas import AspectRatio
 def main() -> int:
     cfg = get_settings()
     topic = os.getenv("AUTOPILOT_TOPIC", "").strip() or None
-    ratio_raw = os.getenv("AUTOPILOT_ASPECT_RATIO", "4:5").strip()
-    ratio = AspectRatio(ratio_raw) if ratio_raw in ("1:1", "4:5", "9:16") else AspectRatio.PORTRAIT
+    ratio_raw = os.getenv("AUTOPILOT_ASPECT_RATIO", "9:16").strip()
+    ratio = AspectRatio(ratio_raw) if ratio_raw in ("1:1", "4:5", "9:16") else AspectRatio.STORY_REEL
     language = os.getenv("AUTOPILOT_LANGUAGE", "English").strip() or "English"
 
     result = run_autonomous_post(

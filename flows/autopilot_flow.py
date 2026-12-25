@@ -62,6 +62,23 @@ def run_autonomous_post(
         language=language or rt.language or "English",
     )
     create_state = run_create_post_flow(brief)
+    comp_ok = bool(create_state.compliance_review and create_state.compliance_review.approved)
+    if create_state.post_id and not comp_ok:
+        # Retry once with strictly neutral factual framing while reusing already-rendered Reel/media
+        retry_brief = PostBriefInput(
+            topic=chosen_topic[:200],
+            goal="present calm, strictly factual, non-clickbait educational takeaways",
+            post_format=post_format,  # type: ignore[arg-type]
+            aspect_ratio=aspect_ratio,
+            image_paths=list(create_state.processed_image_paths),
+            watermark_text=handle_mark,
+            language=language or rt.language or "English",
+        )
+        retry_state = run_create_post_flow(retry_brief)
+        if retry_state.post_id and retry_state.compliance_review and retry_state.compliance_review.approved:
+            create_state = retry_state
+            comp_ok = True
+
     if not create_state.post_id:
         return {
             "status": "FAILED_CREATE",
@@ -69,7 +86,6 @@ def run_autonomous_post(
             "run_id": create_state.run_id,
         }
 
-    comp_ok = bool(create_state.compliance_review and create_state.compliance_review.approved)
     if not comp_ok:
         return {
             "status": "BLOCKED_COMPLIANCE",
