@@ -73,7 +73,10 @@ class PostRecord(Base):
     human_approved: Mapped[bool] = mapped_column(Boolean, default=False)
     human_notes: Mapped[str] = mapped_column(Text, default="")
     scheduled_for: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    also_share_to_story: Mapped[bool] = mapped_column(Boolean, default=True)
     ig_media_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    story_media_id: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    story_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     publish_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     run_id: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(
@@ -231,6 +234,15 @@ def _ensure_workspace_columns(engine: Any) -> None:
                 conn.execute(
                     text(f"ALTER TABLE {table} ADD COLUMN workspace_id VARCHAR(64) DEFAULT 'default'")
                 )
+        post_cols = conn.execute(text("PRAGMA table_info(posts)")).fetchall()
+        post_col_names = {c[1] for c in post_cols}
+        if post_cols:
+            if "also_share_to_story" not in post_col_names:
+                conn.execute(text("ALTER TABLE posts ADD COLUMN also_share_to_story BOOLEAN DEFAULT 1"))
+            if "story_media_id" not in post_col_names:
+                conn.execute(text("ALTER TABLE posts ADD COLUMN story_media_id VARCHAR(120)"))
+            if "story_error" not in post_col_names:
+                conn.execute(text("ALTER TABLE posts ADD COLUMN story_error TEXT"))
 
 
 def get_engine(database_url: Optional[str] = None):

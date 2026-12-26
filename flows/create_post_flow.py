@@ -533,6 +533,7 @@ class CreatePostFlow(Flow[CreatePostState]):
                         else "{}"
                     ),
                     revision_count=self.state.revision_count,
+                    also_share_to_story=self.state.brief.also_share_to_story,
                     human_approved=False,  # Strict HITL gate
                     scheduled_for=self.state.brief.scheduled_for,
                     run_id=self.state.run_id,

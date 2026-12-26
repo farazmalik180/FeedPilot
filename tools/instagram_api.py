@@ -354,11 +354,9 @@ class InstagramClient:
             container = self._request("POST", f"{ig_user_id}/media", json_body=payload)
             creation_id = container["id"]
             self._wait_for_container(creation_id)
-            published = self._request(
-                "POST", f"{ig_user_id}/media_publish", json_body={"creation_id": creation_id}
-            )
+            media_id = self._publish_container_id(ig_user_id, creation_id)
             return {
-                "ig_media_id": published["id"],
+                "ig_media_id": media_id,
                 "creation_ids": [creation_id],
                 "dry_run": False,
             }
@@ -405,12 +403,62 @@ class InstagramClient:
             }
             container = self._request("POST", f"{ig_user_id}/media", json_body=payload)
             creation_id = container["id"]
-            self._wait_for_container(creation_id, polls=20, delay=3.0)
-            published = self._request(
-                "POST", f"{ig_user_id}/media_publish", json_body={"creation_id": creation_id}
-            )
+            self._wait_for_container(creation_id, polls=30, delay=3.5, settle_sec=1.5)
+            media_id = self._publish_container_id(ig_user_id, creation_id)
             return {
-                "ig_media_id": published["id"],
+                "ig_media_id": media_id,
+                "creation_ids": [creation_id],
+                "dry_run": False,
+            }
+
+        return self._with_retries(_do_publish, max_retries=max_retries)
+
+    def publish_story(
+        self,
+        media_url: str,
+        is_video: bool = True,
+        max_retries: int = 3,
+    ) -> dict[str, Any]:
+        """Publish an image or 9:16 video MP4 directly to Instagram Stories (media_type=STORIES)."""
+        if self.dry_run:
+            creation_id = f"dry_story_c_{uuid.uuid4().hex[:10]}"
+            media_id = f"dry_story_{uuid.uuid4().hex[:10]}"
+            rec: dict[str, Any] = {
+                "id": media_id,
+                "creation_id": creation_id,
+                "media_type": "STORIES",
+                "dry_run": True,
+            }
+            if is_video:
+                rec["video_url"] = media_url
+            else:
+                rec["image_url"] = media_url
+            self._dry_store.published_media.append(rec)
+            return {
+                "ig_media_id": media_id,
+                "creation_ids": [creation_id],
+                "attempts": 1,
+                "dry_run": True,
+            }
+
+        self._validate_public_url(media_url)
+        ig_user_id = self._require_user_id()
+
+        def _do_publish() -> dict[str, Any]:
+            payload: dict[str, Any] = {"media_type": "STORIES"}
+            if is_video:
+                payload["video_url"] = media_url
+            else:
+                payload["image_url"] = media_url
+            container = self._request("POST", f"{ig_user_id}/media", json_body=payload)
+            creation_id = container["id"]
+            if is_video:
+                self._wait_for_container(creation_id, polls=30, delay=3.5, settle_sec=1.5)
+            else:
+                self._wait_for_container(creation_id, polls=6, delay=2.0)
+            media_id = self._publish_container_id(ig_user_id, creation_id)
+            return {
+                "ig_media_id": media_id,
                 "creation_ids": [creation_id],
                 "dry_run": False,
             }
@@ -699,15 +747,51 @@ class InstagramClient:
                 f"Instagram requires a publicly reachable URL (HTTPS tunnel or S3); got '{url}'."
             )
 
-    def _wait_for_container(self, container_id: str, polls: int = 5, delay: float = 2.0) -> None:
+    def _wait_for_container(
+        self,
+        container_id: str,
+        polls: int = 5,
+        delay: float = 2.0,
+        settle_sec: float = 0.0,
+    ) -> None:
+        last_code: Optional[str] = None
         for _ in range(polls):
             status = self._request("GET", container_id, params={"fields": "status_code"})
             code = status.get("status_code")
+            last_code = code
             if code in (None, "FINISHED", "PUBLISHED"):
+                if settle_sec > 0:
+                    time.sleep(settle_sec)
                 return
             if code == "ERROR":
                 raise InstagramAPIError(f"Media container {container_id} failed processing.")
             time.sleep(delay)
+        raise InstagramAPIError(
+            f"Media container {container_id} still processing (status={last_code}) after waiting.",
+            status_code=503,
+        )
+
+    def _publish_container_id(
+        self,
+        ig_user_id: str,
+        creation_id: str,
+        publish_attempts: int = 4,
+    ) -> str:
+        """Call /{ig_user_id}/media_publish, retrying transient Meta code=9007 readiness delays."""
+        for attempt in range(1, publish_attempts + 1):
+            try:
+                published = self._request(
+                    "POST", f"{ig_user_id}/media_publish", json_body={"creation_id": creation_id}
+                )
+                return str(published["id"])
+            except InstagramAPIError as exc:
+                is_not_ready = exc.code == 9007 or "not available" in str(exc).lower()
+                if is_not_ready and attempt < publish_attempts:
+                    time.sleep(4.0 + attempt * 1.5)
+                    self._wait_for_container(creation_id, polls=6, delay=2.5, settle_sec=1.0)
+                    continue
+                raise
+        raise InstagramAPIError(f"Media container {creation_id} could not be published.")
 
     def _with_retries(self, fn: Any, max_retries: int = 3) -> dict[str, Any]:
         last_exc: Optional[Exception] = None
@@ -718,8 +802,8 @@ class InstagramClient:
                 return result
             except InstagramAPIError as exc:
                 last_exc = exc
-                if exc.status_code in (400, 401, 403):
-                    # Auth/validation errors are not transient; fail immediately with clear message.
+                if exc.status_code in (400, 401, 403) and exc.code != 9007:
+                    # Permanent auth/validation errors fail immediately; 9007 is container propagation delay.
                     raise
                 if attempt < max_retries:
                     time.sleep(min(2.0**attempt, 8.0))

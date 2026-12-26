@@ -362,7 +362,10 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
                         "compliance": json.loads(rec.compliance_json or "{}"),
                         "revision_count": rec.revision_count,
                         "human_approved": rec.human_approved,
+                        "also_share_to_story": getattr(rec, "also_share_to_story", True),
                         "ig_media_id": rec.ig_media_id,
+                        "story_media_id": getattr(rec, "story_media_id", None),
+                        "story_error": getattr(rec, "story_error", None),
                     }
 
         comp_ok = bool(state.compliance_review and state.compliance_review.approved)
@@ -393,14 +396,21 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
                         post_dict["status"] = rec.status
                         post_dict["human_approved"] = rec.human_approved
                         post_dict["ig_media_id"] = rec.ig_media_id
+                        post_dict["story_media_id"] = getattr(rec, "story_media_id", None)
+                        post_dict["story_error"] = getattr(rec, "story_error", None)
                         post_dict["public_urls"] = json.loads(rec.public_urls_json or "[]")
                         post_dict["publish_error"] = rec.publish_error
                 if publish_dict and str(publish_dict.get("status")) in ("PUBLISHED", "PostStatus.PUBLISHED"):
                     requires_hitl = False
+                    story_note = (
+                        f" and shared to Story (Story ID: `{publish_dict.get('story_media_id')}`)"
+                        if publish_dict.get("story_media_id")
+                        else ""
+                    )
                     reply = (
                         f"Created **Post #{state.post_id}** ({brief.post_format}) with {visual_note}, "
                         f"passed Compliance Review, and **published live** "
-                        f"(IG Media ID: `{publish_dict.get('ig_media_id')}`)."
+                        f"(IG Media ID: `{publish_dict.get('ig_media_id')}`{story_note})."
                     )
                 else:
                     err_msg = (publish_dict or {}).get("error_message") or "Publish did not complete"

@@ -54,6 +54,8 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
                     status=PostStatus.PUBLISHED,
                     dry_run=cfg.feedpilot_dry_run,
                     ig_media_id=rec.ig_media_id,
+                    story_media_id=getattr(rec, "story_media_id", None),
+                    story_error=getattr(rec, "story_error", None),
                     published_urls=json.loads(rec.public_urls_json or "[]"),
                     attempts=1,
                 )
@@ -143,6 +145,8 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
                         status=PostStatus.PUBLISHED,
                         dry_run=cfg.feedpilot_dry_run,
                         ig_media_id=rec.ig_media_id,
+                        story_media_id=getattr(rec, "story_media_id", None),
+                        story_error=getattr(rec, "story_error", None),
                         published_urls=json.loads(rec.public_urls_json or "[]"),
                         attempts=1,
                     )
@@ -184,12 +188,32 @@ class ApprovePublishFlow(Flow[ApprovePublishState]):
                     rec.publish_error = None
                     session.commit()
 
+                    story_media_id: Optional[str] = None
+                    story_error: Optional[str] = None
+                    all_creation_ids = list(api_res.get("creation_ids", []))
+                    if is_reel and getattr(rec, "also_share_to_story", True):
+                        try:
+                            story_res = ig_client.publish_story(
+                                media_url=public_urls[0],
+                                is_video=True,
+                            )
+                            story_media_id = story_res.get("ig_media_id")
+                            all_creation_ids.extend(story_res.get("creation_ids", []))
+                            rec.story_media_id = story_media_id
+                            rec.story_error = None
+                        except Exception as st_exc:
+                            story_error = str(st_exc)
+                            rec.story_error = story_error
+                        session.commit()
+
                     out = PublishResultOutput(
                         post_id=rec.id,
                         status=PostStatus.PUBLISHED,
                         dry_run=api_res.get("dry_run", cfg.feedpilot_dry_run),
                         ig_media_id=api_res["ig_media_id"],
-                        creation_ids=api_res.get("creation_ids", []),
+                        story_media_id=story_media_id,
+                        story_error=story_error,
+                        creation_ids=all_creation_ids,
                         published_urls=public_urls,
                         attempts=api_res.get("attempts", 1),
                     )

@@ -399,3 +399,63 @@ def test_autopilot_retries_calmly_after_blocked_compliance(
     assert calls[1] == [str(fake_mp4)]
     assert res["status"] == "PUBLISHED"
     assert res["ig_media_id"] == "ig_retry_1"
+
+
+def test_reel_also_shares_to_story_and_keeps_reel_if_story_errors(
+    prod_client: TestClient, monkeypatch, tmp_path: Path
+) -> None:
+    """Published Reels automatically cross-post to Stories, and Story errors don't fail the Reel."""
+    from tools.instagram_api import InstagramAPIError, InstagramClient
+    from flows.approve_publish_flow import run_approve_publish_flow
+
+    mp4 = tmp_path / "r_story.mp4"
+    mp4.write_bytes(b"ftypmp42")
+    hdr = {"X-Workspace-ID": "ws_reel_story"}
+
+    # 1. Default dry-run reel auto-publishes Reel AND Story
+    resp = prod_client.post(
+        "/chat",
+        json={
+            "message": "Create an animated reel about AI agents",
+            "auto_publish": True,
+        },
+        headers=hdr,
+    )
+    assert resp.status_code == 200
+    pub = resp.json()["publish_result"]
+    assert pub["status"] == "PUBLISHED"
+    assert pub["ig_media_id"] is not None
+    assert pub["story_media_id"] is not None
+
+    # 2. If publish_story raises, main Reel stays PUBLISHED with story_error recorded
+    monkeypatch.setattr(
+        InstagramClient,
+        "publish_reel",
+        lambda self, **kw: {"ig_media_id": "ig_main_1", "creation_ids": ["c1"], "attempts": 1, "dry_run": True},
+    )
+    monkeypatch.setattr(
+        InstagramClient,
+        "publish_story",
+        lambda self, **kw: (_ for _ in ()).throw(InstagramAPIError("Story quota limit")),
+    )
+    with get_session(get_settings().database_url) as s:
+        rec = PostRecord(
+            workspace_id="default",
+            topic="Story fallback test",
+            post_format="reel",
+            status="APPROVED",
+            human_approved=True,
+            also_share_to_story=True,
+            selected_caption="Clean caption",
+            image_paths_json=f'["{mp4.as_posix()}"]',
+        )
+        s.add(rec)
+        s.commit()
+        pid = rec.id
+
+    st = run_approve_publish_flow(pid, public_image_urls=["https://cdn.example.com/r_story.mp4"])
+    assert st.result is not None
+    assert st.result.status.value == "PUBLISHED"
+    assert st.result.ig_media_id == "ig_main_1"
+    assert st.result.story_media_id is None
+    assert "Story quota limit" in (st.result.story_error or "")

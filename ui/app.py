@@ -318,7 +318,12 @@ def _render_post_approval_card(post: dict[str, Any], key_prefix: str = "queue") 
                     pub_res = _api_post(f"/posts/{pid}/publish", payload)
                     r = pub_res.get("result", {})
                     if r.get("status") == "PUBLISHED":
-                        st.success(f"Published! IG Media ID: {r.get('ig_media_id')}")
+                        msg = f"Published! IG Media ID: {r.get('ig_media_id')}"
+                        if r.get("story_media_id"):
+                            msg += f" | Story ID: {r.get('story_media_id')}"
+                        st.success(msg)
+                        if r.get("story_error"):
+                            st.warning(f"Reel published, Story cross-post skipped: {r.get('story_error')}")
                     else:
                         st.error(f"Publish failed: {r.get('error_message')}")
                     st.rerun()
@@ -327,6 +332,10 @@ def _render_post_approval_card(post: dict[str, Any], key_prefix: str = "queue") 
 
         if post.get("ig_media_id"):
             st.info(f"Published IG Media ID: `{post['ig_media_id']}`")
+        if post.get("story_media_id"):
+            st.info(f"Published Story ID: `{post['story_media_id']}`")
+        if post.get("story_error"):
+            st.warning(f"Story cross-post notice: {post['story_error']}")
         if post.get("publish_error"):
             st.error(f"Publish error: {post['publish_error']}")
 
@@ -728,6 +737,11 @@ if backend_online:
 
             c1, c2, c3 = st.columns(3)
             is_sponsored = c1.checkbox("Sponsored post (requires #ad)", value=False)
+            also_share_to_story = c1.checkbox(
+                "Share Reels to Story too",
+                value=True,
+                help="Automatically cross-post published 9:16 Reels to your Instagram Story",
+            )
             overlay_text = c2.text_input("Optional image overlay text", value="")
             watermark_text = c3.text_input(
                 "Optional watermark text",
@@ -758,6 +772,7 @@ if backend_online:
                     "overlay_text": overlay_text or None,
                     "watermark_text": watermark_text or None,
                     "language": st.session_state["output_language"],
+                    "also_share_to_story": also_share_to_story,
                 }
                 res = _api_post("/posts/create", payload)
                 st.success(

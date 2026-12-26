@@ -446,3 +446,54 @@ def test_reel_storyboard_and_subtitled_scenes(tmp_path: Path) -> None:
     probe = subprocess.run([ffmpeg_exe, "-i", mp4], capture_output=True, text=True, check=False)
     assert "Video: h264" in probe.stderr
     assert "Audio: aac" in probe.stderr
+
+
+def test_instagram_reel_9007_retry_and_story_publish(monkeypatch) -> None:
+    """Transient Meta code=9007 retries media_publish on the same container, and publish_story uses STORIES."""
+    import json
+    import httpx
+    from config import Settings
+    from tools.instagram_api import InstagramClient
+
+    monkeypatch.setattr("tools.instagram_api.time.sleep", lambda _s: None)
+    seen_media_creates: list[dict] = []
+    publish_calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/media") and request.method == "POST":
+            body = json.loads(request.content.decode())
+            seen_media_creates.append(body)
+            cid = "story_c_1" if body.get("media_type") == "STORIES" else "reel_c_1"
+            return httpx.Response(200, json={"id": cid})
+        if request.url.path.endswith(("/reel_c_1", "/story_c_1")) and request.method == "GET":
+            return httpx.Response(200, json={"status_code": "FINISHED"})
+        if request.url.path.endswith("/media_publish") and request.method == "POST":
+            body = json.loads(request.content.decode())
+            publish_calls.append(body)
+            # First reel publish call simulates transient Meta code=9007 propagation lag
+            if len(publish_calls) == 1:
+                return httpx.Response(
+                    400,
+                    json={"error": {"message": "Media ID is not available", "code": 9007}},
+                )
+            mid = "ig_story_999" if body["creation_id"] == "story_c_1" else "ig_reel_888"
+            return httpx.Response(200, json={"id": mid})
+        return httpx.Response(404, json={"error": {"message": "Not found"}})
+
+    cfg = Settings(
+        FEEDPILOT_DRY_RUN=False,
+        INSTAGRAM_ACCESS_TOKEN="IGAA_test_tok",
+        INSTAGRAM_USER_ID="1784140000",
+    )
+    client = InstagramClient(cfg, http_client=httpx.Client(transport=httpx.MockTransport(handler)))
+
+    reel_res = client.publish_reel("https://cdn.example.com/reel.mp4", "Caption")
+    assert reel_res["ig_media_id"] == "ig_reel_888"
+    assert len([c for c in seen_media_creates if c.get("media_type") == "REELS"]) == 1
+    assert len(publish_calls) == 2  # Retried publish on the same container without recreating
+
+    story_res = client.publish_story("https://cdn.example.com/reel.mp4", is_video=True)
+    assert story_res["ig_media_id"] == "ig_story_999"
+    story_req = [c for c in seen_media_creates if c.get("media_type") == "STORIES"][0]
+    assert story_req["video_url"] == "https://cdn.example.com/reel.mp4"
+    assert "caption" not in story_req

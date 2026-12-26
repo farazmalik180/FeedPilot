@@ -44,8 +44,9 @@ def run_autonomous_post(
     watermark_text: Optional[str] = None,
     language: str = "English",
     post_format: str = "reel",
+    also_share_to_story: bool = True,
 ) -> dict[str, Any]:
-    """Create a post with AI visual/Reel + compliance check and auto-publish if compliant."""
+    """Create a post with AI visual/Reel + compliance check and auto-publish (and share Reel to Story)."""
     cfg = get_settings()
     init_db(cfg.database_url)
     rt = get_runtime_config()
@@ -60,6 +61,7 @@ def run_autonomous_post(
         aspect_ratio=aspect_ratio,
         watermark_text=handle_mark,
         language=language or rt.language or "English",
+        also_share_to_story=also_share_to_story,
     )
     create_state = run_create_post_flow(brief)
     comp_ok = bool(create_state.compliance_review and create_state.compliance_review.approved)
@@ -73,6 +75,7 @@ def run_autonomous_post(
             image_paths=list(create_state.processed_image_paths),
             watermark_text=handle_mark,
             language=language or rt.language or "English",
+            also_share_to_story=also_share_to_story,
         )
         retry_state = run_create_post_flow(retry_brief)
         if retry_state.post_id and retry_state.compliance_review and retry_state.compliance_review.approved:
@@ -116,6 +119,8 @@ def run_autonomous_post(
         "topic": chosen_topic,
         "run_id": pub_state.run_id,
         "ig_media_id": res.get("ig_media_id"),
+        "story_media_id": res.get("story_media_id"),
+        "story_error": res.get("story_error"),
         "published_urls": res.get("published_urls", []),
         "error_message": res.get("error_message"),
     }

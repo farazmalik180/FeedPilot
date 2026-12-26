@@ -103,6 +103,10 @@ class PostBriefInput(BaseModel):
     watermark_text: Optional[str] = None
     scheduled_for: Optional[datetime] = None
     language: str = Field(default="English", description="Output language for captions and alt text")
+    also_share_to_story: bool = Field(
+        default=True,
+        description="When publishing a Reel, also share the same 9:16 video to Instagram Stories",
+    )
 
 
 class CaptionVariant(BaseModel):
@@ -230,6 +234,8 @@ class PublishResultOutput(BaseModel):
     status: PostStatus
     dry_run: bool
     ig_media_id: Optional[str] = None
+    story_media_id: Optional[str] = None
+    story_error: Optional[str] = None
     creation_ids: list[str] = Field(default_factory=list)
     published_urls: list[str] = Field(default_factory=list)
     attempts: int = Field(default=1, ge=1)
