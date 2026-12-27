@@ -26,27 +26,27 @@ POLLINATIONS_PROMPT_BASE = "https://image.pollinations.ai/prompt"
 ASPECT_DIMENSIONS: dict[str, tuple[int, int]] = {
     "1:1": (1024, 1024),
     "4:5": (1024, 1280),
-    "9:16": (768, 1344),
+    "9:16": (896, 1600),
 }
 
 
 def build_image_prompt(topic: str, niche: str = "", overlay_text: str = "") -> str:
-    """Build a crisp editorial image prompt suitable for Instagram visuals."""
+    """Build a crisp high-resolution editorial image prompt suitable for Instagram visuals."""
     base = (topic or "modern creator workspace").strip()
     if len(base) < 24 and niche:
         base = f"{base}, {niche}"
     if overlay_text:
         base = f"{base}, visual focus matching theme '{overlay_text}'"
     return (
-        f"{base}, modern clean editorial illustration, vibrant studio lighting, "
-        "high contrast composition, minimal background, no text watermark"
+        f"{base}, ultra-detailed 3D editorial visual, cinematic volumetric lighting, "
+        "sharp focus, rich contrast, clean modern composition, no text watermark"
     )
 
 
 def _save_image_bytes(raw_bytes: bytes, dest: Path) -> str:
     with Image.open(io.BytesIO(raw_bytes)) as img:
         rgb = img.convert("RGB")
-        rgb.save(dest, format="JPEG", quality=92, optimize=True)
+        rgb.save(dest, format="JPEG", quality=96, optimize=True)
     return str(dest)
 
 

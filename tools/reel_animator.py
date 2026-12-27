@@ -23,9 +23,9 @@ import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-REEL_WIDTH = 720
-REEL_HEIGHT = 1280
-REEL_FPS = 15
+REEL_WIDTH = 1080
+REEL_HEIGHT = 1920
+REEL_FPS = 24
 AUDIO_SAMPLE_RATE = 48000
 
 VOICE_BY_LANGUAGE: dict[str, str] = {
@@ -94,52 +94,70 @@ def _build_scene_card(
     subtitle: str = "",
     watermark_text: Optional[str] = None,
 ) -> Image.Image:
-    """Pre-render the frosted educational caption panel + watermark as an RGBA overlay."""
+    """Pre-render subtle bottom gradient vignette + frosted caption panel + watermark."""
+    s = max(0.30, width / 1080.0)
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    title_lines = textwrap.wrap((headline or "AI Agents in Action").strip(), width=26)[:2]
-    sub_lines = textwrap.wrap((subtitle or "").strip(), width=42)[:3] if subtitle else []
+    # Smooth bottom cinema vignette gradient (y = 56% -> 100%) so white text pops sharply
+    vig_start = int(height * 0.56)
+    vig_span = max(1, height - vig_start)
+    for y_row in range(vig_start, height, max(1, int(round(4 * s)))):
+        ratio = (y_row - vig_start) / float(vig_span)
+        alpha_v = int(min(175, 175 * (ratio ** 1.35)))
+        step = max(1, int(round(4 * s)))
+        draw.rectangle((0, y_row, width, min(height, y_row + step)), fill=(8, 12, 24, alpha_v))
 
-    badge_font = _load_font(20)
-    title_font = _load_font(38)
-    sub_font = _load_font(23)
+    title_lines = textwrap.wrap((headline or "AI Agents in Action").strip(), width=24)[:2]
+    sub_lines = textwrap.wrap((subtitle or "").strip(), width=40)[:3] if subtitle else []
 
-    title_lh = 48
-    sub_lh = 31
-    panel_h = 84 + len(title_lines) * title_lh + (len(sub_lines) * sub_lh + 12 if sub_lines else 0)
-    panel_top = max(80, height - panel_h - 86)
+    badge_font = _load_font(max(11, int(round(27 * s))))
+    title_font = _load_font(max(16, int(round(52 * s))))
+    sub_font = _load_font(max(11, int(round(32 * s))))
+
+    title_lh = max(20, int(round(64 * s)))
+    sub_lh = max(15, int(round(43 * s)))
+    pad_x = max(14, int(round(48 * s)))
+    inner_x = max(24, int(round(88 * s)))
+    top_pad = max(28, int(round(98 * s)))
+    panel_h = (
+        top_pad
+        + len(title_lines) * title_lh
+        + (len(sub_lines) * sub_lh + max(8, int(round(22 * s))) if sub_lines else 0)
+    )
+    bottom_margin = max(36, int(round(126 * s)))
+    panel_top = max(int(round(90 * s)), height - panel_h - bottom_margin)
 
     draw.rounded_rectangle(
-        (34, panel_top, width - 34, panel_top + panel_h),
-        radius=24,
-        fill=(15, 23, 42, 212),
-        outline=(99, 102, 241, 205),
-        width=2,
+        (pad_x, panel_top, width - pad_x, panel_top + panel_h),
+        radius=max(10, int(round(32 * s))),
+        fill=(15, 23, 42, 214),
+        outline=(99, 102, 241, 220),
+        width=max(1, int(round(3 * s))),
     )
     draw.text(
-        (64, panel_top + 24),
+        (inner_x, panel_top + max(10, int(round(32 * s)))),
         badge,
         font=badge_font,
-        fill=(129, 140, 248, 248),
+        fill=(129, 140, 248, 252),
     )
-    y = panel_top + 58
+    y = panel_top + max(24, int(round(76 * s)))
     for ln in title_lines:
-        draw.text((64, y), ln, font=title_font, fill=(248, 250, 252, 252))
+        draw.text((inner_x, y), ln, font=title_font, fill=(248, 250, 252, 255))
         y += title_lh
     if sub_lines:
-        y += 8
+        y += max(4, int(round(12 * s)))
         for sln in sub_lines:
-            draw.text((64, y), sln, font=sub_font, fill=(203, 213, 225, 242))
+            draw.text((inner_x, y), sln, font=sub_font, fill=(226, 232, 240, 248))
             y += sub_lh
 
     if watermark_text and watermark_text.strip():
-        wm_font = _load_font(21)
+        wm_font = _load_font(max(11, int(round(29 * s))))
         draw.text(
-            (width - 210, height - 48),
+            (max(pad_x, width - int(round(300 * s))), height - max(22, int(round(70 * s)))),
             watermark_text.strip(),
             font=wm_font,
-            fill=(248, 250, 252, 180),
+            fill=(248, 250, 252, 200),
         )
     return overlay
 
@@ -340,171 +358,165 @@ def create_animated_reel(
             if vo_path:
                 vo_dur = _probe_audio_duration(vo_path, ffmpeg_exe)
                 if vo_dur and vo_dur > 1.0:
-                    needed_per_scene = (vo_dur + 1.2) / float(len(scene_paths))
+                    needed_per_scene = (vo_dur + 1.4) / float(len(scene_paths))
                     seconds_per_scene = min(16.0, max(seconds_per_scene, needed_per_scene))
 
-        frames_per_scene = max(6, int(round(seconds_per_scene * fps)))
-        fade_frames = min(8, frames_per_scene // 4)
         total_scenes = len(scene_paths)
-        total_frames = total_scenes * frames_per_scene
-        actual_video_dur = total_frames / float(max(1, fps))
+        fade_sec = round(min(0.45, seconds_per_scene * 0.15), 3) if total_scenes > 1 else 0.0
+        target_total = seconds_per_scene * total_scenes
+        raw_clip_dur = (target_total + (total_scenes - 1) * fade_sec) / float(total_scenes)
+        frames_per_scene = max(6, int(round(raw_clip_dur * fps)))
+        clip_dur = frames_per_scene / float(max(1, fps))
+        if total_scenes > 1 and clip_dur <= fade_sec + 0.05:
+            fade_sec = round(clip_dur * 0.2, 3)
+
+        actual_video_dur = max(
+            0.5, total_scenes * clip_dur - max(0, total_scenes - 1) * fade_sec
+        )
         ambient_wav = generate_ambient_synth_wav(
-            max(seconds_per_scene * total_scenes, actual_video_dur) + 0.8,
+            actual_video_dur + 0.8,
             str(tmp / "ambient.wav"),
         )
 
-        # Upscale scenes once to ~1.15x target size for crisp Ken Burns zoom/pan crops
-        large_w = int(round(width * 1.15))
-        large_h = int(round(height * 1.15))
-        large_scenes: list[Image.Image] = []
-        for sp in scene_paths:
+        # Prepare LANCZOS-upscaled scenes + crisp RGBA card PNGs once per scene (all motion rendered in C)
+        large_w = int(round(width * 1.35))
+        large_h = int(round(height * 1.35))
+        ffmpeg_inputs: list[str] = []
+        filter_parts: list[str] = []
+
+        for s_idx, sp in enumerate(scene_paths):
+            scene_jpg = tmp / f"scene_{s_idx}.jpg"
             with Image.open(sp) as im:
-                large_scenes.append(_fit_cover(im, large_w, large_h))
+                _fit_cover(im, large_w, large_h).save(scene_jpg, format="JPEG", quality=96)
+
+            headline = (
+                scene_captions[s_idx]
+                if s_idx < len(scene_captions)
+                else f"Scene {s_idx + 1}"
+            )
+            subtitle = (
+                scene_subtitles[s_idx]
+                if scene_subtitles and s_idx < len(scene_subtitles)
+                else ""
+            )
+            badge = (
+                scene_badges[s_idx]
+                if scene_badges and s_idx < len(scene_badges)
+                else f"0{s_idx + 1} / 0{total_scenes}  |  AI AGENTS"
+            )
+            card_png = tmp / f"card_{s_idx}.png"
+            _build_scene_card(
+                width,
+                height,
+                badge=badge,
+                headline=headline,
+                subtitle=subtitle,
+                watermark_text=watermark_text,
+            ).save(card_png, format="PNG")
+
+            ffmpeg_inputs.extend(
+                [
+                    "-i",
+                    str(scene_jpg),
+                    "-loop",
+                    "1",
+                    "-t",
+                    f"{clip_dur:.3f}",
+                    "-i",
+                    str(card_png),
+                ]
+            )
+
+            v_in = 2 * s_idx
+            c_in = 2 * s_idx + 1
+            denom = max(1, frames_per_scene - 1)
+            if s_idx % 2 == 0:
+                z_expr = f"1.0+0.10*on/{denom}"
+                x_expr = f"(iw-iw/zoom)*on/{denom}"
+            else:
+                z_expr = f"1.10-0.10*on/{denom}"
+                x_expr = f"(iw-iw/zoom)*(1-on/{denom})"
+            filter_parts.append(
+                f"[{v_in}:v]format=rgb24,zoompan=z='{z_expr}':x='{x_expr}':y='(ih-ih/zoom)*0.5'"
+                f":d={frames_per_scene}:s={width}x{height}:fps={fps},setpts=PTS-STARTPTS[zp{s_idx}]"
+            )
+            filter_parts.append(
+                f"[zp{s_idx}][{c_in}:v]overlay=0:0:shortest=1,format=yuv420p[sc{s_idx}]"
+            )
+
+        if total_scenes == 1:
+            vxf_label = "[sc0]"
+        else:
+            cur_label = "[sc0]"
+            for s_idx in range(1, total_scenes):
+                offset = round(s_idx * (clip_dur - fade_sec), 3)
+                nxt_label = "[vxf]" if s_idx == total_scenes - 1 else f"[xf{s_idx}]"
+                filter_parts.append(
+                    f"{cur_label}[sc{s_idx}]xfade=transition=fade:duration={fade_sec:.3f}:offset={offset:.3f}{nxt_label}"
+                )
+                cur_label = nxt_label
+            vxf_label = "[vxf]"
+
+        bar_h = max(4, int(round(8 * max(0.35, width / 1080.0))))
+        filter_parts.append(
+            f"{vxf_label}drawbox=x=0:y=0:w=iw:h={bar_h}:color=#0f172a@0.70:t=fill,"
+            f"drawbox=x=0:y=0:w='iw*min(1,t/{actual_video_dur:.3f})':h={bar_h}:color=#6366f1@0.95:t=fill,"
+            "format=yuv420p[vout]"
+        )
+
+        a_bg_idx = 2 * total_scenes
+        ffmpeg_inputs.extend(["-i", ambient_wav])
+        if vo_path:
+            a_vo_idx = a_bg_idx + 1
+            ffmpeg_inputs.extend(["-i", vo_path])
+            filter_parts.append(
+                f"[{a_bg_idx}:a]aresample=48000,volume=0.18[bg];"
+                f"[{a_vo_idx}:a]aresample=48000,pan=stereo|c0=c0|c1=c0,loudnorm=I=-15:TP=-1.5:LRA=11[vo];"
+                "[vo][bg]amix=inputs=2:duration=longest:dropout_transition=2,aresample=48000[aout]"
+            )
+        else:
+            filter_parts.append(f"[{a_bg_idx}:a]aresample=48000,volume=0.35[aout]")
 
         cmd = [
             ffmpeg_exe,
             "-y",
-            "-f",
-            "rawvideo",
-            "-vcodec",
-            "rawvideo",
+            "-nostats",
+            "-loglevel",
+            "warning",
+            *ffmpeg_inputs,
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-profile:v",
+            "high",
+            "-level",
+            "4.1",
             "-pix_fmt",
-            "rgb24",
-            "-s",
-            f"{width}x{height}",
-            "-r",
-            str(fps),
-            "-i",
-            "-",
-            "-i",
-            ambient_wav,
+            "yuv420p",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "18",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-ar",
+            "48000",
+            "-movflags",
+            "+faststart",
+            "-shortest",
+            str(dest),
         ]
-        if vo_path:
-            cmd.extend(
-                [
-                    "-i",
-                    vo_path,
-                    "-filter_complex",
-                    "[1:a]volume=0.22[bg];[2:a]volume=1.0[vo];[vo][bg]amix=inputs=2:duration=longest:dropout_transition=2[aout]",
-                    "-map",
-                    "0:v",
-                    "-map",
-                    "[aout]",
-                ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        if res.returncode != 0:
+            raise RuntimeError(
+                f"ffmpeg failed (exit {res.returncode}): {(res.stderr or '')[:500]}"
             )
-        else:
-            cmd.extend(
-                [
-                    "-filter_complex",
-                    "[1:a]volume=0.35[aout]",
-                    "-map",
-                    "0:v",
-                    "-map",
-                    "[aout]",
-                ]
-            )
-
-        cmd.extend(
-            [
-                "-nostats",
-                "-loglevel",
-                "warning",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "24",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-movflags",
-                "+faststart",
-                "-shortest",
-                str(dest),
-            ]
-        )
-
-        err_path = tmp / "ffmpeg.log"
-        with open(err_path, "wb") as err_fh:
-            proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=err_fh,
-            )
-            assert proc.stdin is not None
-
-            try:
-                frame_idx = 0
-                for s_idx, large_img in enumerate(large_scenes):
-                    headline = (
-                        scene_captions[s_idx]
-                        if s_idx < len(scene_captions)
-                        else f"Scene {s_idx + 1}"
-                    )
-                    subtitle = (
-                        scene_subtitles[s_idx]
-                        if scene_subtitles and s_idx < len(scene_subtitles)
-                        else ""
-                    )
-                    badge = (
-                        scene_badges[s_idx]
-                        if scene_badges and s_idx < len(scene_badges)
-                        else f"0{s_idx + 1} / 0{total_scenes}  |  AI AGENTS"
-                    )
-                    cached_card = _build_scene_card(
-                        width,
-                        height,
-                        badge=badge,
-                        headline=headline,
-                        subtitle=subtitle,
-                        watermark_text=watermark_text,
-                    )
-                    cached_band = _precompute_card_band(cached_card)
-                    pan_dir = 1 if s_idx % 2 == 0 else -1
-                    next_large = large_scenes[s_idx + 1] if s_idx + 1 < total_scenes else None
-
-                    for f in range(frames_per_scene):
-                        s_prog = f / max(1, frames_per_scene - 1)
-                        g_prog = frame_idx / max(1, total_frames - 1)
-                        base_frame = _ken_burns_frame(large_img, s_prog, pan_dir, width, height)
-
-                        if next_large is not None and f >= frames_per_scene - fade_frames:
-                            blend_alpha = (f - (frames_per_scene - fade_frames) + 1) / float(
-                                fade_frames + 1
-                            )
-                            next_frame = _ken_burns_frame(next_large, 0.0, -pan_dir, width, height)
-                            base_frame = Image.blend(
-                                base_frame, next_frame, min(1.0, max(0.0, blend_alpha))
-                            )
-
-                        arr = _draw_scene_overlay(
-                            base_frame,
-                            badge=badge,
-                            headline=headline,
-                            global_progress=g_prog,
-                            scene_progress=s_prog,
-                            watermark_text=watermark_text,
-                            subtitle=subtitle,
-                            cached_card=cached_card,
-                            cached_band=cached_band,
-                        )
-                        proc.stdin.write(arr.tobytes())
-                        frame_idx += 1
-                proc.stdin.close()
-                rc = proc.wait(timeout=120)
-                if rc != 0:
-                    err_txt = err_path.read_text(errors="ignore")[:400]
-                    raise RuntimeError(f"ffmpeg failed (exit {rc}): {err_txt}")
-            except Exception as exc:
-                proc.kill()
-                err_txt = err_path.read_text(errors="ignore")[:400] if err_path.exists() else ""
-                if err_txt and not isinstance(exc, RuntimeError):
-                    raise RuntimeError(f"ffmpeg stream error ({exc}): {err_txt}") from exc
-                raise
 
     return str(dest)
