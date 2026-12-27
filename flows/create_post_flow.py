@@ -51,59 +51,72 @@ class ReelScene(BaseModel):
 
 
 class ReelStoryboard(BaseModel):
-    """Structured ~55-60s 6-chapter educational Reel storyboard."""
+    """Structured ~55-60s 8-beat documentary Reel storyboard."""
 
     narration: str = Field(..., min_length=120, max_length=1800)
-    scenes: list[ReelScene] = Field(..., min_length=6, max_length=6)
+    scenes: list[ReelScene] = Field(..., min_length=6, max_length=8)
 
 
 def _fallback_reel_storyboard(topic: str) -> ReelStoryboard:
-    """Deterministic 6-chapter informative ~1-minute fallback storyboard."""
+    """Deterministic 8-beat fast-cut documentary ~1-minute fallback storyboard."""
     short = (topic or "Autonomous AI Agents").strip()[:48]
     return ReelStoryboard(
         narration=(
-            f"Ever wondered how {short} actually works under the hood? "
-            "Unlike traditional software that follows rigid scripts, an AI agent continuously perceives its environment, "
-            "reasons through complex goals, and decides its next step dynamically. "
-            "At the core is a feedback loop connecting large language models with persistent memory and external tools. "
-            "There are five major tiers: simple reflex agents, model-based planners, goal-driven systems, utility optimizers, and self-improving learning agents. "
-            "In production today, multi-agent crews write software, triage customer support tickets, audit compliance rules, and automate daily research across live APIs. "
-            "Strict human-in-the-loop checkpoints and prompt-injection defenses keep those autonomous actions safe and verifiable. "
-            "Follow now for daily clear breakdowns on real-world AI workflows you can build today."
+            f"Right now, {short} is changing how modern software actually executes behind the scenes. "
+            "Traditional chatbots waited passively for every single prompt, answered once, and immediately stopped. "
+            "Autonomous agents work very differently because they inspect live context before taking any step. "
+            "First, a reasoning loop evaluates system state, conversation history, and clear business objectives. "
+            "Next, it breaks one complicated assignment into small, verifiable milestones executed in order. "
+            "Each milestone calls live APIs, queries structured databases, reads files, and runs automated tests. "
+            "In real engineering teams, specialized planner, writer, compliance, and publisher agents cross-check outputs together. "
+            "Strict human approval checkpoints and prompt-injection defenses inspect every draft before anything publishes live. "
+            "Follow now for clear daily breakdowns on practical AI engineering workflows."
         ),
         scenes=[
             ReelScene(
-                badge="01 / 06  |  THE HOOK",
+                badge="01 / 08  |  HOOK",
                 title=short,
-                takeaway="Moving beyond static prompts to goal-driven digital teammates.",
+                takeaway="Beyond static prompts to autonomous software execution.",
                 visual_cue="glowing futuristic AI core awakening in dark 3D obsidian studio",
             ),
             ReelScene(
-                badge="02 / 06  |  CORE LOOP",
-                title="Perceive, Plan & Act",
-                takeaway="Agents observe context, break big goals into steps, and iterate.",
-                visual_cue="neural network feedback loop connecting data nodes and luminous pipelines",
+                badge="02 / 08  |  LIMITS",
+                title="Why Chatbots Stopped",
+                takeaway="One prompt answered once without memory or real action.",
+                visual_cue="minimalist glowing terminal frozen in dark glass cube studio lighting",
             ),
             ReelScene(
-                badge="03 / 06  |  TOOL USE",
-                title="Live API & Memory Access",
-                takeaway="Connected to calendars, databases, code runners, and external APIs.",
+                badge="03 / 08  |  PERCEIVE",
+                title="Live Context First",
+                takeaway="Agents read files, logs, and user intent before acting.",
+                visual_cue="luminous sensor streams feeding golden light into neural prism",
+            ),
+            ReelScene(
+                badge="04 / 08  |  PLANNING",
+                title="Multi-Step Reasoning",
+                takeaway="Big tasks decompose into small verifiable milestones.",
+                visual_cue="floating 3D architectural node graph connected by neon indigo lasers",
+            ),
+            ReelScene(
+                badge="05 / 08  |  TOOL USE",
+                title="Real API Execution",
+                takeaway="APIs, databases, and code tools turn plans into outputs.",
                 visual_cue="holographic developer console linking APIs databases and cloud servers",
             ),
             ReelScene(
-                badge="04 / 06  |  MULTI-AGENT",
+                badge="06 / 08  |  TEAMWORK",
                 title="Specialized Agent Crews",
-                takeaway="Planner, writer, reviewer, and publisher agents cross-check each output.",
-                visual_cue="team of sleek minimalist robotic nodes collaborating around holographic table",
+                takeaway="Writer, reviewer, and publisher agents cross-check each draft.",
+                visual_cue="sleek robotic nodes collaborating around glowing holographic table",
             ),
             ReelScene(
-                badge="05 / 06  |  GUARDRAILS",
-                title="Safety & Human Oversight",
-                takeaway="Sanitized inputs and explicit approval gates prevent costly errors.",
+                badge="07 / 08  |  SAFETY",
+                title="Guardrails & Approval",
+                takeaway="Policy checks and human approval prevent costly errors.",
                 visual_cue="digital shield cybersecurity verification lock glowing indigo neon",
             ),
             ReelScene(
-                badge="06 / 06  |  THE FUTURE",
+                badge="08 / 08  |  NEXT",
                 title="Always-On Workflows",
                 takeaway="Save this breakdown and follow for daily practical AI engineering.",
                 visual_cue="modern autonomous workstation glowing sunrise city horizon",
@@ -119,7 +132,7 @@ def _draft_reel_storyboard(
     eff_dry: bool,
     has_groq_key: bool,
 ) -> ReelStoryboard:
-    """Draft a rich 6-chapter ~55-60 second educational Reel storyboard via Groq."""
+    """Draft an 8-beat fast-cut ~55-60s documentary Reel storyboard via Groq."""
     fallback = _fallback_reel_storyboard(topic)
     if eff_dry or not has_groq_key:
         return fallback
@@ -129,13 +142,13 @@ def _draft_reel_storyboard(
                 {
                     "role": "system",
                     "content": (
-                        "You script deeply informative 1-minute vertical Instagram Reels. "
-                        "Write a cohesive spoken narration of 135 to 160 words (about 55 to 60 seconds spoken aloud) in the requested language, "
-                        "structured clearly across 6 sequential educational chapters (Hook, Core Mechanism, Breakdown/How It Works, "
-                        "Real-World Impact, Guardrails/Best Practices, Future & Call-to-Action). "
-                        "Return natural spoken prose with NO emojis, hashtags, or stage directions in `narration`. "
-                        "Provide exactly 6 matching `scenes` entries, each with a punchy 2-5 word `title`, a concrete educational `takeaway` (10-16 words), "
-                        "a short uppercase `badge` like '01 / 06  |  THE HOOK', and a vivid `visual_cue` for 3D image generation."
+                        "You script viral, fast-paced 1-minute vertical documentary Reels. "
+                        "Write a crisp spoken narration of 135 to 155 words (~55 seconds aloud) in the requested language. "
+                        "Open IMMEDIATELY in sentence 1 with a concrete, intriguing real-world hook (never start with 'Ever wondered...'). "
+                        "Build through 8 tight beats: Hook -> Old Limit -> How It Works -> Mechanism -> Real Tooling -> Concrete Example -> Twist/Guardrail -> CTA. "
+                        "Return plain spoken sentences in `narration` with NO emojis, hashtags, or stage directions. "
+                        "Provide 8 matching `scenes` entries, each with a sharp 2-4 word `title`, a concise 8-14 word `takeaway`, "
+                        "a short uppercase `badge` like '01 / 08  |  HOOK', and a distinct 3D `visual_cue` matching that exact beat."
                     ),
                 },
                 {
@@ -145,7 +158,7 @@ def _draft_reel_storyboard(
             ],
             response_model=ReelStoryboard,
         )
-        if isinstance(resp, ReelStoryboard) and len(resp.scenes) == 6:
+        if isinstance(resp, ReelStoryboard) and 6 <= len(resp.scenes) <= 8:
             return resp
         return ReelStoryboard.model_validate(resp)
     except Exception:
@@ -248,7 +261,7 @@ class CreatePostFlow(Flow[CreatePostState]):
                 scene_badges=scene_badges,
                 output_path=f"{cfg.local_media_dir}/reel_{self.state.run_id}.mp4",
                 watermark_text=self.state.brief.watermark_text,
-                seconds_per_scene=0.45 if eff_dry else 9.2,
+                seconds_per_scene=0.45 if eff_dry else 6.8,
                 fps=10 if eff_dry else 24,
                 width=360 if eff_dry else 1080,
                 height=640 if eff_dry else 1920,
@@ -257,7 +270,7 @@ class CreatePostFlow(Flow[CreatePostState]):
                 enable_tts=not eff_dry,
             )
             ops.append("reel_animation:9x16_mp4")
-            ops.append("reel_story:6_chapters_1min")
+            ops.append("reel_style:documentary_kinetic_subtitles")
             ops.append("reel_audio:voiceover_and_ambient" if not eff_dry else "reel_audio:ambient_synth")
             self.state.processed_image_paths = [reel_mp4]
             self.state.operations_applied = ops

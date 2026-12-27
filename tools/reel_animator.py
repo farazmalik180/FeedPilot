@@ -12,13 +12,14 @@ from __future__ import annotations
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
+import json
 import re
 import subprocess
 import tempfile
 import textwrap
 import wave
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 import imageio_ffmpeg
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
@@ -63,29 +64,6 @@ def _fit_cover(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
     return resized.crop((left, top, left + target_w, top + target_h))
 
 
-def _ken_burns_frame(
-    base_large: Image.Image,
-    progress: float,
-    pan_dir: int,
-    out_w: int,
-    out_h: int,
-) -> Image.Image:
-    """Sample a smooth zoomed/panned crop from a pre-upscaled `base_large` image."""
-    lw, lh = base_large.size
-    zoom_span = 1.0 - 0.12 * progress
-    cw = max(out_w, int(round(lw * zoom_span)))
-    ch = max(out_h, int(round(lh * zoom_span)))
-    max_x = max(0, lw - cw)
-    max_y = max(0, lh - ch)
-    if pan_dir >= 0:
-        x0 = int(round(max_x * (0.2 + 0.6 * progress)))
-    else:
-        x0 = int(round(max_x * (0.8 - 0.6 * progress)))
-    y0 = int(round(max_y * 0.5))
-    cropped = base_large.crop((x0, y0, x0 + cw, y0 + ch))
-    return cropped.resize((out_w, out_h), Image.Resampling.BILINEAR)
-
-
 def _build_scene_card(
     width: int,
     height: int,
@@ -93,63 +71,95 @@ def _build_scene_card(
     headline: str,
     subtitle: str = "",
     watermark_text: Optional[str] = None,
+    compact_mode: bool = False,
 ) -> Image.Image:
-    """Pre-render subtle bottom gradient vignette + frosted caption panel + watermark."""
+    """Pre-render subtle cinema vignette gradients, chapter overlay, and watermark."""
     s = max(0.30, width / 1080.0)
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    # Smooth bottom cinema vignette gradient (y = 56% -> 100%) so white text pops sharply
+    # Bottom vignette gradient for high-contrast subtitles + watermark
     vig_start = int(height * 0.56)
     vig_span = max(1, height - vig_start)
-    for y_row in range(vig_start, height, max(1, int(round(4 * s)))):
+    step = max(1, int(round(4 * s)))
+    for y_row in range(vig_start, height, step):
         ratio = (y_row - vig_start) / float(vig_span)
-        alpha_v = int(min(175, 175 * (ratio ** 1.35)))
-        step = max(1, int(round(4 * s)))
+        alpha_v = int(min(185, 185 * (ratio ** 1.35)))
         draw.rectangle((0, y_row, width, min(height, y_row + step)), fill=(8, 12, 24, alpha_v))
 
-    title_lines = textwrap.wrap((headline or "AI Agents in Action").strip(), width=24)[:2]
-    sub_lines = textwrap.wrap((subtitle or "").strip(), width=40)[:3] if subtitle else []
-
-    badge_font = _load_font(max(11, int(round(27 * s))))
-    title_font = _load_font(max(16, int(round(52 * s))))
-    sub_font = _load_font(max(11, int(round(32 * s))))
-
-    title_lh = max(20, int(round(64 * s)))
-    sub_lh = max(15, int(round(43 * s)))
+    badge_font = _load_font(max(11, int(round(26 * s))))
     pad_x = max(14, int(round(48 * s)))
-    inner_x = max(24, int(round(88 * s)))
-    top_pad = max(28, int(round(98 * s)))
-    panel_h = (
-        top_pad
-        + len(title_lines) * title_lh
-        + (len(sub_lines) * sub_lh + max(8, int(round(22 * s))) if sub_lines else 0)
-    )
-    bottom_margin = max(36, int(round(126 * s)))
-    panel_top = max(int(round(90 * s)), height - panel_h - bottom_margin)
 
-    draw.rounded_rectangle(
-        (pad_x, panel_top, width - pad_x, panel_top + panel_h),
-        radius=max(10, int(round(32 * s))),
-        fill=(15, 23, 42, 214),
-        outline=(99, 102, 241, 220),
-        width=max(1, int(round(3 * s))),
-    )
-    draw.text(
-        (inner_x, panel_top + max(10, int(round(32 * s)))),
-        badge,
-        font=badge_font,
-        fill=(129, 140, 248, 252),
-    )
-    y = panel_top + max(24, int(round(76 * s)))
-    for ln in title_lines:
-        draw.text((inner_x, y), ln, font=title_font, fill=(248, 250, 252, 255))
-        y += title_lh
-    if sub_lines:
-        y += max(4, int(round(12 * s)))
-        for sln in sub_lines:
-            draw.text((inner_x, y), sln, font=sub_font, fill=(226, 232, 240, 248))
-            y += sub_lh
+    if compact_mode:
+        # Subtle top scrim so documentary chapter badge stays crisp while subtitles own the bottom third
+        top_lim = int(height * 0.24)
+        for y_row in range(0, top_lim, step):
+            ratio = 1.0 - (y_row / float(max(1, top_lim)))
+            alpha_t = int(min(145, 145 * (ratio ** 1.4)))
+            draw.rectangle((0, y_row, width, min(top_lim, y_row + step)), fill=(8, 12, 24, alpha_t))
+
+        title_lines = textwrap.wrap((headline or "AI Agents").strip(), width=28)[:2]
+        title_font = _load_font(max(14, int(round(42 * s))))
+        title_lh = max(18, int(round(52 * s)))
+        inner_x = max(20, int(round(72 * s)))
+        panel_top = max(18, int(round(56 * s)))
+        panel_h = max(32, int(round(68 * s))) + len(title_lines) * title_lh
+        draw.rounded_rectangle(
+            (pad_x, panel_top, width - pad_x, panel_top + panel_h),
+            radius=max(8, int(round(24 * s))),
+            fill=(15, 23, 42, 188),
+            outline=(99, 102, 241, 200),
+            width=max(1, int(round(2 * s))),
+        )
+        draw.text(
+            (inner_x, panel_top + max(8, int(round(20 * s)))),
+            badge,
+            font=badge_font,
+            fill=(129, 140, 248, 252),
+        )
+        y = panel_top + max(20, int(round(54 * s)))
+        for ln in title_lines:
+            draw.text((inner_x, y), ln, font=title_font, fill=(248, 250, 252, 255))
+            y += title_lh
+    else:
+        title_lines = textwrap.wrap((headline or "AI Agents in Action").strip(), width=24)[:2]
+        sub_lines = textwrap.wrap((subtitle or "").strip(), width=40)[:3] if subtitle else []
+        title_font = _load_font(max(16, int(round(52 * s))))
+        sub_font = _load_font(max(11, int(round(32 * s))))
+        title_lh = max(20, int(round(64 * s)))
+        sub_lh = max(15, int(round(43 * s)))
+        inner_x = max(24, int(round(88 * s)))
+        top_pad = max(28, int(round(98 * s)))
+        panel_h = (
+            top_pad
+            + len(title_lines) * title_lh
+            + (len(sub_lines) * sub_lh + max(8, int(round(22 * s))) if sub_lines else 0)
+        )
+        bottom_margin = max(36, int(round(126 * s)))
+        panel_top = max(int(round(90 * s)), height - panel_h - bottom_margin)
+
+        draw.rounded_rectangle(
+            (pad_x, panel_top, width - pad_x, panel_top + panel_h),
+            radius=max(10, int(round(32 * s))),
+            fill=(15, 23, 42, 214),
+            outline=(99, 102, 241, 220),
+            width=max(1, int(round(3 * s))),
+        )
+        draw.text(
+            (inner_x, panel_top + max(10, int(round(32 * s)))),
+            badge,
+            font=badge_font,
+            fill=(129, 140, 248, 252),
+        )
+        y = panel_top + max(24, int(round(76 * s)))
+        for ln in title_lines:
+            draw.text((inner_x, y), ln, font=title_font, fill=(248, 250, 252, 255))
+            y += title_lh
+        if sub_lines:
+            y += max(4, int(round(12 * s)))
+            for sln in sub_lines:
+                draw.text((inner_x, y), sln, font=sub_font, fill=(226, 232, 240, 248))
+                y += sub_lh
 
     if watermark_text and watermark_text.strip():
         wm_font = _load_font(max(11, int(round(29 * s))))
@@ -157,66 +167,9 @@ def _build_scene_card(
             (max(pad_x, width - int(round(300 * s))), height - max(22, int(round(70 * s)))),
             watermark_text.strip(),
             font=wm_font,
-            fill=(248, 250, 252, 200),
+            fill=(248, 250, 252, 210),
         )
     return overlay
-
-
-def _apply_progress_bar(arr: np.ndarray, global_progress: float) -> np.ndarray:
-    """Stamp top progress indicator bar quickly in-place using NumPy slicing."""
-    h, w, _ = arr.shape
-    bar_h = min(8, h)
-    fill_w = max(4, min(w, int(round(w * min(1.0, max(0.0, global_progress))))))
-    arr[:bar_h, :w] = np.array([15, 23, 42], dtype=np.uint8)
-    arr[:bar_h, :fill_w] = np.array([99, 102, 241], dtype=np.uint8)
-    return arr
-
-
-def _precompute_card_band(card: Image.Image) -> tuple[int, np.ndarray, np.ndarray]:
-    """Extract only the non-empty bottom row band of `card` for fast NumPy alpha compositing."""
-    rgba = np.asarray(card, dtype=np.uint8)
-    alpha = rgba[:, :, 3]
-    non_empty = np.where(alpha.max(axis=1) > 0)[0]
-    y0 = int(non_empty[0]) if len(non_empty) else rgba.shape[0]
-    band = rgba[y0:, :, :]
-    a_f = (band[:, :, 3:4].astype(np.float32)) / 255.0
-    inv_a = 1.0 - a_f
-    premult = band[:, :, :3].astype(np.float32) * a_f
-    return y0, inv_a, premult
-
-
-def _draw_scene_overlay(
-    frame_rgb: Image.Image,
-    badge: str,
-    headline: str,
-    global_progress: float,
-    scene_progress: float,
-    watermark_text: Optional[str] = None,
-    subtitle: str = "",
-    cached_card: Optional[Image.Image] = None,
-    cached_band: Optional[tuple[int, np.ndarray, np.ndarray]] = None,
-) -> np.ndarray:
-    """Composite frosted caption panel, subtle slide-up entrance, progress bar, and watermark."""
-    w, h = frame_rgb.size
-    card = cached_card or _build_scene_card(w, h, badge, headline, subtitle, watermark_text)
-
-    if scene_progress < 0.08:
-        entry = scene_progress / 0.08
-        slide_offset = int(round((1.0 - entry) * 28))
-        alpha_card = card.copy()
-        r, g, b, a = alpha_card.split()
-        alpha_card.putalpha(a.point(lambda px: int(px * entry)))
-        base = frame_rgb.convert("RGBA")
-        base.alpha_composite(alpha_card, dest=(0, slide_offset))
-        arr = np.asarray(base.convert("RGB"), dtype=np.uint8).copy()
-    else:
-        y0, inv_a, premult = cached_band or _precompute_card_band(card)
-        arr = np.asarray(frame_rgb, dtype=np.uint8).copy()
-        if y0 < arr.shape[0]:
-            band_f = arr[y0:, :, :].astype(np.float32) * inv_a + premult
-            arr[y0:, :, :] = np.clip(band_f, 0, 255).astype(np.uint8)
-
-    return _apply_progress_bar(arr, global_progress)
 
 
 def generate_ambient_synth_wav(duration_sec: float, dest_wav: str) -> str:
@@ -298,27 +251,146 @@ def _probe_audio_duration(audio_path: str, ffmpeg_exe: str) -> Optional[float]:
     return None
 
 
+def _ass_ts(seconds: float) -> str:
+    """Format seconds into ASS timestamp H:MM:SS.cs."""
+    cs_total = max(0, int(round(seconds * 100.0)))
+    hrs, rem = divmod(cs_total, 360000)
+    mins, rem = divmod(rem, 6000)
+    secs, cs = divmod(rem, 100)
+    return f"{hrs}:{mins:02d}:{secs:02d}.{cs:02d}"
+
+
+def _ass_escape(text: str) -> str:
+    return text.replace("\\", "").replace("{", "(").replace("}", ")").strip()
+
+
+def _estimate_word_timings(narration_text: str, total_dur: float) -> list[dict[str, Any]]:
+    """Fallback proportional word timings when WordBoundary JSON isn't present."""
+    words = [w.strip() for w in narration_text.split() if w.strip()]
+    if not words:
+        return []
+    usable = max(0.5, total_dur - 0.3)
+    weights = [max(2, len(w)) for w in words]
+    wsum = float(sum(weights))
+    cursor = 0.08
+    out: list[dict[str, Any]] = []
+    for word, wt in zip(words, weights):
+        dur = usable * (wt / wsum)
+        out.append({"start": cursor, "end": cursor + dur, "text": word})
+        cursor += dur
+    return out
+
+
+def _build_ass_subtitles(
+    word_events: list[dict[str, Any]],
+    dest_ass: str,
+    width: int,
+    height: int,
+) -> str:
+    """Build bold kinetic ASS subtitles highlighting each active spoken word in gold."""
+    s = max(0.30, width / 1080.0)
+    font_size = max(18, int(round(64 * s)))
+    outline_px = max(2, int(round(5 * s)))
+    margin_lr = max(24, int(round(72 * s)))
+    margin_v = max(60, int(round(255 * s)))
+
+    header = (
+        "[Script Info]\n"
+        "ScriptType: v4.00+\n"
+        f"PlayResX: {width}\n"
+        f"PlayResY: {height}\n"
+        "ScaledBorderAndShadow: yes\n\n"
+        "[V4+ Styles]\n"
+        "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, "
+        "Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+        "Alignment, MarginL, MarginR, MarginV, Encoding\n"
+        f"Style: Kinetic,Arial,{font_size},&H00FFFFFF,&H0047D3FF,&H00120B07,&H90080C18,"
+        f"-1,0,0,0,100,100,0,0,1,{outline_px},2,2,{margin_lr},{margin_lr},{margin_v},1\n\n"
+        "[Events]\n"
+        "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+    )
+
+    chunks: list[list[dict[str, Any]]] = []
+    cur: list[dict[str, Any]] = []
+    for ev in word_events:
+        tok = _ass_escape(str(ev.get("text", "")))
+        if not tok:
+            continue
+        item = {"start": float(ev["start"]), "end": float(ev["end"]), "text": tok}
+        if cur:
+            gap = item["start"] - cur[-1]["end"]
+            cur_chars = sum(len(x["text"]) + 1 for x in cur)
+            if len(cur) >= 3 or (cur_chars + len(tok) > 20) or gap > 0.35:
+                chunks.append(cur)
+                cur = []
+        cur.append(item)
+    if cur:
+        chunks.append(cur)
+
+    lines: list[str] = [header]
+    prev_end = 0.0
+    for grp in chunks:
+        for active_idx, tok_ev in enumerate(grp):
+            t0 = max(prev_end, tok_ev["start"])
+            if active_idx + 1 < len(grp):
+                t1 = max(t0 + 0.04, grp[active_idx + 1]["start"])
+            else:
+                t1 = max(t0 + 0.08, tok_ev["end"])
+            prev_end = t1
+            parts = []
+            for j, w in enumerate(grp):
+                if j == active_idx:
+                    parts.append(r"{\c&H0047D3FF&}" + w["text"] + r"{\c&H00FFFFFF&}")
+                else:
+                    parts.append(w["text"])
+            lines.append(
+                f"Dialogue: 0,{_ass_ts(t0)},{_ass_ts(t1)},Kinetic,,0,0,0,,{' '.join(parts)}\n"
+            )
+
+    out_path = Path(dest_ass)
+    out_path.write_text("".join(lines), encoding="utf-8")
+    return str(out_path)
+
+
 def _synthesize_voiceover(
     narration_text: str,
     language: str,
     dest_mp3: str,
 ) -> Optional[str]:
-    """Generate a natural neural voiceover MP3 via free Edge TTS, safe inside any event loop."""
+    """Generate natural Edge TTS MP3 plus WordBoundary timing sidecar for kinetic captions."""
     if not narration_text.strip():
         return None
     voice = VOICE_BY_LANGUAGE.get(language, "en-US-AndrewNeural")
 
-    async def _save() -> None:
+    async def _save() -> list[dict[str, Any]]:
         import edge_tts
 
-        comm = edge_tts.Communicate(narration_text.strip(), voice)
-        await comm.save(dest_mp3)
+        comm = edge_tts.Communicate(narration_text.strip(), voice, boundary="WordBoundary")
+        timings: list[dict[str, Any]] = []
+        with open(dest_mp3, "wb") as audio_fh:
+            async for chunk in comm.stream():
+                ctype = chunk.get("type")
+                if ctype == "audio" and chunk.get("data"):
+                    audio_fh.write(chunk["data"])
+                elif ctype == "WordBoundary":
+                    start_s = float(chunk.get("offset", 0)) / 10_000_000.0
+                    dur_s = float(chunk.get("duration", 0)) / 10_000_000.0
+                    txt = str(chunk.get("text", "")).strip()
+                    if txt:
+                        timings.append(
+                            {"start": start_s, "end": start_s + max(0.05, dur_s), "text": txt}
+                        )
+        return timings
 
     try:
         with ThreadPoolExecutor(max_workers=1) as pool:
-            pool.submit(lambda: asyncio.run(_save())).result(timeout=45)
+            timings = pool.submit(lambda: asyncio.run(_save())).result(timeout=45)
         p = Path(dest_mp3)
         if p.exists() and p.stat().st_size > 500:
+            if timings:
+                Path(f"{dest_mp3}.words.json").write_text(
+                    json.dumps(timings), encoding="utf-8"
+                )
             return str(p)
     except Exception:
         pass
@@ -330,7 +402,7 @@ def create_animated_reel(
     scene_captions: list[str],
     output_path: str,
     watermark_text: Optional[str] = None,
-    seconds_per_scene: float = 9.0,
+    seconds_per_scene: float = 6.8,
     fps: int = REEL_FPS,
     width: int = REEL_WIDTH,
     height: int = REEL_HEIGHT,
@@ -340,17 +412,18 @@ def create_animated_reel(
     scene_subtitles: Optional[list[str]] = None,
     scene_badges: Optional[list[str]] = None,
 ) -> str:
-    """Render an animated 9:16 H.264 + AAC `.mp4` Reel with voiceover + ambient audio."""
+    """Render an animated 9:16 H.264 + AAC `.mp4` Reel with voice-synced kinetic captions."""
     if not scene_paths:
         raise ValueError("scene_paths must contain at least one image path")
 
-    dest = Path(output_path)
+    dest = Path(output_path).resolve()
     dest.parent.mkdir(parents=True, exist_ok=True)
     ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
 
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp = Path(tmp_dir)
         vo_path: Optional[str] = None
+        vo_dur: Optional[float] = None
         if enable_tts and narration_text:
             vo_path = _synthesize_voiceover(
                 narration_text, language, str(tmp / "voiceover.mp3")
@@ -358,11 +431,11 @@ def create_animated_reel(
             if vo_path:
                 vo_dur = _probe_audio_duration(vo_path, ffmpeg_exe)
                 if vo_dur and vo_dur > 1.0:
-                    needed_per_scene = (vo_dur + 1.4) / float(len(scene_paths))
-                    seconds_per_scene = min(16.0, max(seconds_per_scene, needed_per_scene))
+                    needed_per_scene = (vo_dur + 1.2) / float(len(scene_paths))
+                    seconds_per_scene = min(14.0, max(seconds_per_scene, needed_per_scene))
 
         total_scenes = len(scene_paths)
-        fade_sec = round(min(0.45, seconds_per_scene * 0.15), 3) if total_scenes > 1 else 0.0
+        fade_sec = round(min(0.40, seconds_per_scene * 0.14), 3) if total_scenes > 1 else 0.0
         target_total = seconds_per_scene * total_scenes
         raw_clip_dur = (target_total + (total_scenes - 1) * fade_sec) / float(total_scenes)
         frames_per_scene = max(6, int(round(raw_clip_dur * fps)))
@@ -373,21 +446,45 @@ def create_animated_reel(
         actual_video_dur = max(
             0.5, total_scenes * clip_dur - max(0, total_scenes - 1) * fade_sec
         )
-        ambient_wav = generate_ambient_synth_wav(
+        generate_ambient_synth_wav(
             actual_video_dur + 0.8,
             str(tmp / "ambient.wav"),
         )
 
-        # Prepare LANCZOS-upscaled scenes + crisp RGBA card PNGs once per scene (all motion rendered in C)
-        large_w = int(round(width * 1.35))
-        large_h = int(round(height * 1.35))
+        # Build voice-synced ASS kinetic captions whenever narration is present
+        has_kinetic_captions = bool(narration_text and narration_text.strip())
+        if has_kinetic_captions:
+            words_sidecar = Path(f"{vo_path}.words.json") if vo_path else None
+            word_events: list[dict[str, Any]] = []
+            if words_sidecar and words_sidecar.exists():
+                try:
+                    word_events = json.loads(words_sidecar.read_text(encoding="utf-8"))
+                except Exception:
+                    word_events = []
+            if not word_events:
+                word_events = _estimate_word_timings(
+                    narration_text or "", vo_dur or actual_video_dur
+                )
+            if word_events:
+                _build_ass_subtitles(
+                    word_events, str(tmp / "captions.ass"), width, height
+                )
+            else:
+                has_kinetic_captions = False
+
+        # Prepare LANCZOS-upscaled scenes + crisp chapter card PNGs (all motion rendered in C)
+        large_w = int(round(width * 1.18))
+        large_h = int(round(height * 1.18))
         ffmpeg_inputs: list[str] = []
         filter_parts: list[str] = []
 
+        transitions = ("fade", "smoothleft", "dissolve", "smoothright")
         for s_idx, sp in enumerate(scene_paths):
-            scene_jpg = tmp / f"scene_{s_idx}.jpg"
+            scene_jpg_name = f"scene_{s_idx}.jpg"
             with Image.open(sp) as im:
-                _fit_cover(im, large_w, large_h).save(scene_jpg, format="JPEG", quality=96)
+                _fit_cover(im, large_w, large_h).save(
+                    tmp / scene_jpg_name, format="JPEG", quality=96
+                )
 
             headline = (
                 scene_captions[s_idx]
@@ -404,7 +501,7 @@ def create_animated_reel(
                 if scene_badges and s_idx < len(scene_badges)
                 else f"0{s_idx + 1} / 0{total_scenes}  |  AI AGENTS"
             )
-            card_png = tmp / f"card_{s_idx}.png"
+            card_png_name = f"card_{s_idx}.png"
             _build_scene_card(
                 width,
                 height,
@@ -412,32 +509,45 @@ def create_animated_reel(
                 headline=headline,
                 subtitle=subtitle,
                 watermark_text=watermark_text,
-            ).save(card_png, format="PNG")
+                compact_mode=has_kinetic_captions,
+            ).save(tmp / card_png_name, format="PNG")
 
             ffmpeg_inputs.extend(
                 [
                     "-i",
-                    str(scene_jpg),
+                    scene_jpg_name,
                     "-loop",
                     "1",
                     "-t",
                     f"{clip_dur:.3f}",
                     "-i",
-                    str(card_png),
+                    card_png_name,
                 ]
             )
 
             v_in = 2 * s_idx
             c_in = 2 * s_idx + 1
             denom = max(1, frames_per_scene - 1)
-            if s_idx % 2 == 0:
-                z_expr = f"1.0+0.10*on/{denom}"
+            mode = s_idx % 4
+            if mode == 0:
+                z_expr = f"1.0+0.09*on/{denom}"
                 x_expr = f"(iw-iw/zoom)*on/{denom}"
-            else:
-                z_expr = f"1.10-0.10*on/{denom}"
+                y_expr = "(ih-ih/zoom)*0.5"
+            elif mode == 1:
+                z_expr = f"1.09-0.09*on/{denom}"
+                x_expr = "(iw-iw/zoom)*0.5"
+                y_expr = f"(ih-ih/zoom)*on/{denom}"
+            elif mode == 2:
+                z_expr = f"1.0+0.09*on/{denom}"
                 x_expr = f"(iw-iw/zoom)*(1-on/{denom})"
+                y_expr = "(ih-ih/zoom)*0.5"
+            else:
+                z_expr = f"1.09-0.09*on/{denom}"
+                x_expr = "(iw-iw/zoom)*0.5"
+                y_expr = f"(ih-ih/zoom)*(1-on/{denom})"
+
             filter_parts.append(
-                f"[{v_in}:v]format=rgb24,zoompan=z='{z_expr}':x='{x_expr}':y='(ih-ih/zoom)*0.5'"
+                f"[{v_in}:v]format=rgb24,zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}'"
                 f":d={frames_per_scene}:s={width}x{height}:fps={fps},setpts=PTS-STARTPTS[zp{s_idx}]"
             )
             filter_parts.append(
@@ -451,24 +561,26 @@ def create_animated_reel(
             for s_idx in range(1, total_scenes):
                 offset = round(s_idx * (clip_dur - fade_sec), 3)
                 nxt_label = "[vxf]" if s_idx == total_scenes - 1 else f"[xf{s_idx}]"
+                tr = transitions[(s_idx - 1) % len(transitions)]
                 filter_parts.append(
-                    f"{cur_label}[sc{s_idx}]xfade=transition=fade:duration={fade_sec:.3f}:offset={offset:.3f}{nxt_label}"
+                    f"{cur_label}[sc{s_idx}]xfade=transition={tr}:duration={fade_sec:.3f}:offset={offset:.3f}{nxt_label}"
                 )
                 cur_label = nxt_label
             vxf_label = "[vxf]"
 
         bar_h = max(4, int(round(8 * max(0.35, width / 1080.0))))
+        ass_stage = ",ass=captions.ass" if has_kinetic_captions else ""
         filter_parts.append(
             f"{vxf_label}drawbox=x=0:y=0:w=iw:h={bar_h}:color=#0f172a@0.70:t=fill,"
-            f"drawbox=x=0:y=0:w='iw*min(1,t/{actual_video_dur:.3f})':h={bar_h}:color=#6366f1@0.95:t=fill,"
-            "format=yuv420p[vout]"
+            f"drawbox=x=0:y=0:w='iw*min(1,t/{actual_video_dur:.3f})':h={bar_h}:color=#6366f1@0.95:t=fill"
+            f"{ass_stage},format=yuv420p[vout]"
         )
 
         a_bg_idx = 2 * total_scenes
-        ffmpeg_inputs.extend(["-i", ambient_wav])
+        ffmpeg_inputs.extend(["-i", "ambient.wav"])
         if vo_path:
             a_vo_idx = a_bg_idx + 1
-            ffmpeg_inputs.extend(["-i", vo_path])
+            ffmpeg_inputs.extend(["-i", Path(vo_path).name])
             filter_parts.append(
                 f"[{a_bg_idx}:a]aresample=48000,volume=0.18[bg];"
                 f"[{a_vo_idx}:a]aresample=48000,pan=stereo|c0=c0|c1=c0,loudnorm=I=-15:TP=-1.5:LRA=11[vo];"
@@ -499,7 +611,7 @@ def create_animated_reel(
             "-pix_fmt",
             "yuv420p",
             "-preset",
-            "veryfast",
+            "superfast",
             "-crf",
             "18",
             "-c:a",
@@ -513,7 +625,7 @@ def create_animated_reel(
             "-shortest",
             str(dest),
         ]
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+        res = subprocess.run(cmd, cwd=str(tmp), capture_output=True, text=True, timeout=300)
         if res.returncode != 0:
             raise RuntimeError(
                 f"ffmpeg failed (exit {res.returncode}): {(res.stderr or '')[:500]}"
