@@ -64,6 +64,30 @@ def _fit_cover(img: Image.Image, target_w: int, target_h: int) -> Image.Image:
     return resized.crop((left, top, left + target_w, top + target_h))
 
 
+def _fit_wrapped_lines(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    base_font_size: int,
+    max_width: int,
+    max_lines: int = 2,
+    min_font_size: int = 11,
+) -> tuple[ImageFont.ImageFont | ImageFont.FreeTypeFont, int, list[str]]:
+    """Shrink font & wrap text dynamically so lines never overflow `max_width`."""
+    content = (text or "").strip()
+    size = base_font_size
+    chosen_font = _load_font(size)
+    lines: list[str] = [content]
+    while size >= min_font_size:
+        chosen_font = _load_font(size)
+        cols = max(10, int(max_width / max(6.0, size * 0.56)))
+        lines = textwrap.wrap(content, width=cols)[:max_lines] or [""]
+        widest = max((draw.textbbox((0, 0), ln, font=chosen_font)[2] for ln in lines), default=0)
+        if widest <= max_width:
+            break
+        size -= max(1, int(round(size * 0.12)))
+    return chosen_font, size, lines
+
+
 def _build_scene_card(
     width: int,
     height: int,
@@ -73,13 +97,13 @@ def _build_scene_card(
     watermark_text: Optional[str] = None,
     compact_mode: bool = False,
 ) -> Image.Image:
-    """Pre-render subtle cinema vignette gradients, chapter overlay, and watermark."""
+    """Pre-render subtle cinema vignette gradients, safe-margined chapter overlay, and watermark."""
     s = max(0.30, width / 1080.0)
     overlay = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
 
-    # Bottom vignette gradient for high-contrast subtitles + watermark
-    vig_start = int(height * 0.56)
+    # Bottom vignette gradient for high-contrast subtitles
+    vig_start = int(height * 0.58)
     vig_span = max(1, height - vig_start)
     step = max(1, int(round(4 * s)))
     for y_row in range(vig_start, height, step):
@@ -87,27 +111,35 @@ def _build_scene_card(
         alpha_v = int(min(185, 185 * (ratio ** 1.35)))
         draw.rectangle((0, y_row, width, min(height, y_row + step)), fill=(8, 12, 24, alpha_v))
 
-    badge_font = _load_font(max(11, int(round(26 * s))))
-    pad_x = max(14, int(round(48 * s)))
+    badge_font = _load_font(max(11, int(round(25 * s))))
+    pad_x = max(20, int(round(80 * s)))
+    card_inner_pad = max(12, int(round(32 * s)))
+    inner_x = pad_x + card_inner_pad
+    max_text_w = max(80, width - 2 * inner_x)
 
     if compact_mode:
-        # Subtle top scrim so documentary chapter badge stays crisp while subtitles own the bottom third
+        # Top scrim so documentary chapter badge stays crisp while subtitles own the lower third
         top_lim = int(height * 0.24)
         for y_row in range(0, top_lim, step):
             ratio = 1.0 - (y_row / float(max(1, top_lim)))
-            alpha_t = int(min(145, 145 * (ratio ** 1.4)))
+            alpha_t = int(min(150, 150 * (ratio ** 1.4)))
             draw.rectangle((0, y_row, width, min(top_lim, y_row + step)), fill=(8, 12, 24, alpha_t))
 
-        title_lines = textwrap.wrap((headline or "AI Agents").strip(), width=28)[:2]
-        title_font = _load_font(max(14, int(round(42 * s))))
-        title_lh = max(18, int(round(52 * s)))
-        inner_x = max(20, int(round(72 * s)))
-        panel_top = max(18, int(round(56 * s)))
+        title_font, title_px, title_lines = _fit_wrapped_lines(
+            draw,
+            headline or "AI Agents",
+            base_font_size=max(14, int(round(42 * s))),
+            max_width=max_text_w,
+            max_lines=2,
+            min_font_size=max(11, int(round(22 * s))),
+        )
+        title_lh = max(16, int(round(title_px * 1.24)))
+        panel_top = max(20, int(round(72 * s)))
         panel_h = max(32, int(round(68 * s))) + len(title_lines) * title_lh
         draw.rounded_rectangle(
             (pad_x, panel_top, width - pad_x, panel_top + panel_h),
             radius=max(8, int(round(24 * s))),
-            fill=(15, 23, 42, 188),
+            fill=(15, 23, 42, 192),
             outline=(99, 102, 241, 200),
             width=max(1, int(round(2 * s))),
         )
@@ -117,58 +149,86 @@ def _build_scene_card(
             font=badge_font,
             fill=(129, 140, 248, 252),
         )
+        if watermark_text and watermark_text.strip():
+            wm_font = _load_font(max(10, int(round(23 * s))))
+            wm_str = watermark_text.strip()
+            wm_w = draw.textbbox((0, 0), wm_str, font=wm_font)[2]
+            draw.text(
+                (width - pad_x - card_inner_pad - wm_w, panel_top + max(8, int(round(20 * s)))),
+                wm_str,
+                font=wm_font,
+                fill=(226, 232, 240, 215),
+            )
         y = panel_top + max(20, int(round(54 * s)))
         for ln in title_lines:
             draw.text((inner_x, y), ln, font=title_font, fill=(248, 250, 252, 255))
             y += title_lh
     else:
-        title_lines = textwrap.wrap((headline or "AI Agents in Action").strip(), width=24)[:2]
-        sub_lines = textwrap.wrap((subtitle or "").strip(), width=40)[:3] if subtitle else []
-        title_font = _load_font(max(16, int(round(52 * s))))
-        sub_font = _load_font(max(11, int(round(32 * s))))
-        title_lh = max(20, int(round(64 * s)))
-        sub_lh = max(15, int(round(43 * s)))
-        inner_x = max(24, int(round(88 * s)))
-        top_pad = max(28, int(round(98 * s)))
+        title_font, title_px, title_lines = _fit_wrapped_lines(
+            draw,
+            headline or "AI Agents in Action",
+            base_font_size=max(15, int(round(48 * s))),
+            max_width=max_text_w,
+            max_lines=2,
+            min_font_size=max(12, int(round(26 * s))),
+        )
+        sub_lines: list[str] = []
+        sub_font = _load_font(max(11, int(round(30 * s))))
+        sub_px = max(11, int(round(30 * s)))
+        if subtitle and subtitle.strip():
+            sub_font, sub_px, sub_lines = _fit_wrapped_lines(
+                draw,
+                subtitle,
+                base_font_size=max(11, int(round(30 * s))),
+                max_width=max_text_w,
+                max_lines=3,
+                min_font_size=max(10, int(round(20 * s))),
+            )
+
+        title_lh = max(18, int(round(title_px * 1.24)))
+        sub_lh = max(14, int(round(sub_px * 1.32)))
+        top_pad = max(26, int(round(92 * s)))
         panel_h = (
             top_pad
             + len(title_lines) * title_lh
-            + (len(sub_lines) * sub_lh + max(8, int(round(22 * s))) if sub_lines else 0)
+            + (len(sub_lines) * sub_lh + max(8, int(round(20 * s))) if sub_lines else 0)
         )
-        bottom_margin = max(36, int(round(126 * s)))
+        bottom_margin = max(40, int(round(145 * s)))
         panel_top = max(int(round(90 * s)), height - panel_h - bottom_margin)
 
         draw.rounded_rectangle(
             (pad_x, panel_top, width - pad_x, panel_top + panel_h),
-            radius=max(10, int(round(32 * s))),
+            radius=max(10, int(round(28 * s))),
             fill=(15, 23, 42, 214),
             outline=(99, 102, 241, 220),
             width=max(1, int(round(3 * s))),
         )
         draw.text(
-            (inner_x, panel_top + max(10, int(round(32 * s)))),
+            (inner_x, panel_top + max(10, int(round(28 * s)))),
             badge,
             font=badge_font,
             fill=(129, 140, 248, 252),
         )
-        y = panel_top + max(24, int(round(76 * s)))
+        if watermark_text and watermark_text.strip():
+            wm_font = _load_font(max(10, int(round(23 * s))))
+            wm_str = watermark_text.strip()
+            wm_w = draw.textbbox((0, 0), wm_str, font=wm_font)[2]
+            draw.text(
+                (width - pad_x - card_inner_pad - wm_w, panel_top + max(10, int(round(28 * s)))),
+                wm_str,
+                font=wm_font,
+                fill=(226, 232, 240, 215),
+            )
+        y = panel_top + max(24, int(round(72 * s)))
         for ln in title_lines:
             draw.text((inner_x, y), ln, font=title_font, fill=(248, 250, 252, 255))
             y += title_lh
         if sub_lines:
-            y += max(4, int(round(12 * s)))
+            y += max(4, int(round(10 * s)))
             for sln in sub_lines:
                 draw.text((inner_x, y), sln, font=sub_font, fill=(226, 232, 240, 248))
                 y += sub_lh
 
-    if watermark_text and watermark_text.strip():
-        wm_font = _load_font(max(11, int(round(29 * s))))
-        draw.text(
-            (max(pad_x, width - int(round(300 * s))), height - max(22, int(round(70 * s)))),
-            watermark_text.strip(),
-            font=wm_font,
-            fill=(248, 250, 252, 210),
-        )
     return overlay
 
 
@@ -287,12 +347,12 @@ def _build_ass_subtitles(
     width: int,
     height: int,
 ) -> str:
-    """Build bold kinetic ASS subtitles highlighting each active spoken word in gold."""
+    """Build bold kinetic ASS subtitles inside Instagram's safe horizontal & vertical zone."""
     s = max(0.30, width / 1080.0)
-    font_size = max(18, int(round(64 * s)))
+    font_size = max(16, int(round(56 * s)))
     outline_px = max(2, int(round(5 * s)))
-    margin_lr = max(24, int(round(72 * s)))
-    margin_v = max(60, int(round(255 * s)))
+    margin_lr = max(36, int(round(128 * s)))
+    margin_v = max(65, int(round(280 * s)))
 
     header = (
         "[Script Info]\n"
@@ -320,7 +380,7 @@ def _build_ass_subtitles(
         if cur:
             gap = item["start"] - cur[-1]["end"]
             cur_chars = sum(len(x["text"]) + 1 for x in cur)
-            if len(cur) >= 3 or (cur_chars + len(tok) > 20) or gap > 0.35:
+            if len(cur) >= 3 or (cur_chars + len(tok) > 18) or gap > 0.35:
                 chunks.append(cur)
                 cur = []
         cur.append(item)

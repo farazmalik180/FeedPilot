@@ -505,3 +505,27 @@ def test_instagram_reel_9007_retry_and_story_publish(monkeypatch) -> None:
     story_req = [c for c in seen_media_creates if c.get("media_type") == "STORIES"][0]
     assert story_req["video_url"] == "https://cdn.example.com/reel.mp4"
     assert "caption" not in story_req
+
+
+def test_reel_safe_frame_and_9x16_fallback_aspect(tmp_path: Path) -> None:
+    """Fallback 9:16 assets render at true 9:16 (never 1:1) and background_only skips overlapping text."""
+    from tools.image_gen import generate_free_ai_image
+
+    bg_path, tag = generate_free_ai_image(
+        "Goal-Based vs Utility-Based AI Agents explained simply with everyday examples",
+        str(tmp_path / "bg_916.jpg"),
+        aspect_ratio="9:16",
+        dry_run=True,
+        background_only=True,
+    )
+    assert tag == "dry_run_card"
+    with Image.open(bg_path) as im:
+        assert im.size == (896, 1600)
+
+    card_path = create_sample_image(
+        str(tmp_path / "safe_card.jpg"),
+        title="Goal-Based vs Utility-Based AI Agents Explained Simply With Examples",
+        subtitle="Comparing decision tradeoffs in daily tools",
+        size=(896, 1600),
+    )
+    assert Path(card_path).exists()

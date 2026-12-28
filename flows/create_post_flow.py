@@ -233,6 +233,7 @@ class CreatePostFlow(Flow[CreatePostState]):
                         dry_run=eff_dry,
                         seed=101 + idx_s * 101,
                         subtitle=sc.title,
+                        background_only=True,
                     )
 
                 with ThreadPoolExecutor(max_workers=2) as pool:

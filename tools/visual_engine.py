@@ -169,27 +169,77 @@ def create_sample_image(
     title: str = "FeedPilot Studio",
     subtitle: str = "FeedPilot Studio Asset",
     size: tuple[int, int] = (1200, 1200),
-    bg_color: tuple[int, int, int] = (30, 41, 59),
+    bg_color: tuple[int, int, int] = (15, 23, 42),
+    background_only: bool = False,
 ) -> str:
-    """Create a clean word-wrapped synthetic JPEG for dry-run demos and fallback cards."""
+    """Create a clean atmospheric JPEG (and safe-framed text card unless `background_only=True`)."""
     dest = Path(dest_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
     img = Image.new("RGB", size, color=bg_color)
     draw = ImageDraw.Draw(img)
     w, h = size
-    # Draw subtle accent frame and centered text card
-    draw.rectangle((60, 60, w - 60, h - 60), outline=(99, 102, 241), width=6)
-    lines = textwrap.wrap(title.strip() or "FeedPilot Studio", width=24)[:3]
-    title_font = _load_font(max(26, w // 22))
-    sub_font = _load_font(max(18, w // 32))
-    line_h = max(36, w // 18)
-    card_h = max(240, len(lines) * line_h + 130)
-    card_top = max(100, (h - card_h) // 2)
-    draw.rectangle((96, card_top, w - 96, card_top + card_h), fill=(15, 23, 42))
-    y = card_top + 42
-    for ln in lines:
-        draw.text((136, y), ln, font=title_font, fill=(248, 250, 252))
-        y += line_h
-    draw.text((136, y + 16), subtitle, font=sub_font, fill=(148, 163, 184))
-    img.save(dest, format="JPEG", quality=92)
+
+    # Layered dark-indigo editorial atmosphere so fallback visuals look crisp at any crop
+    for step in range(8):
+        r_frac = 1.0 - step * 0.11
+        rx = int(w * 0.45 * r_frac)
+        ry = int(h * 0.35 * r_frac)
+        cx, cy = w // 2, int(h * 0.42)
+        shade = (
+            min(255, bg_color[0] + 4 + step * 5),
+            min(255, bg_color[1] + 8 + step * 7),
+            min(255, bg_color[2] + 22 + step * 11),
+        )
+        draw.ellipse((cx - rx, cy - ry, cx + rx, cy + ry), fill=shade)
+
+    grid_step = max(80, min(w, h) // 8)
+    for gx in range(grid_step, w, grid_step):
+        draw.line((gx, 0, gx, h), fill=(30, 41, 68), width=1)
+    for gy in range(grid_step, h, grid_step):
+        draw.line((0, gy, w, gy), fill=(30, 41, 68), width=1)
+
+    if not background_only:
+        # Keep card strictly inside central 64% horizontal zone so even 9:16 crop of 1:1 never clips text
+        safe_margin_x = max(72, int(w * 0.18))
+        max_text_w = max(120, w - 2 * safe_margin_x - 48)
+        draw.rounded_rectangle(
+            (safe_margin_x, int(h * 0.24), w - safe_margin_x, int(h * 0.76)),
+            radius=28,
+            fill=(15, 23, 42),
+            outline=(99, 102, 241),
+            width=4,
+        )
+
+        # Dynamically shrink font until wrapped lines fit inside max_text_w with zero overflow
+        t_size = max(24, min(w, h) // 20)
+        title_str = title.strip() or "FeedPilot Studio"
+        lines: list[str] = []
+        title_font = _load_font(t_size)
+        for cand_size in range(t_size, 17, -4):
+            title_font = _load_font(cand_size)
+            avg_char = max(8, cand_size * 0.56)
+            wrap_cols = max(12, int(max_text_w / avg_char))
+            lines = textwrap.wrap(title_str, width=wrap_cols)[:4]
+            widest = max((draw.textbbox((0, 0), ln, font=title_font)[2] for ln in lines), default=0)
+            if widest <= max_text_w:
+                t_size = cand_size
+                break
+
+        sub_size = max(15, int(t_size * 0.58))
+        sub_font = _load_font(sub_size)
+        sub_lines = textwrap.wrap(subtitle.strip(), width=max(16, int(max_text_w / max(7, sub_size * 0.52))))[:2] if subtitle else []
+        line_h = int(t_size * 1.28)
+        sub_lh = int(sub_size * 1.32)
+        total_h = len(lines) * line_h + len(sub_lines) * sub_lh + 20
+        y = max(int(h * 0.27), (h - total_h) // 2)
+        text_x = safe_margin_x + 24
+        for ln in lines:
+            draw.text((text_x, y), ln, font=title_font, fill=(248, 250, 252))
+            y += line_h
+        y += 14
+        for sln in sub_lines:
+            draw.text((text_x, y), sln, font=sub_font, fill=(148, 163, 184))
+            y += sub_lh
+
+    img.save(dest, format="JPEG", quality=94)
     return str(dest)

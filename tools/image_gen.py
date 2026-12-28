@@ -59,11 +59,19 @@ def _generate_via_hf_flux_space(
     http_post: Callable[..., Any],
 ) -> Optional[bytes]:
     """Generate image bytes using the free public FLUX.1-schnell Gradio Space API."""
-    call_resp = http_post(
-        f"{FLUX_SPACE_BASE}/gradio_api/call/infer",
-        json={"data": [prompt[:400], seed, True, width, height, 4]},
-        timeout=20.0,
-    )
+    call_resp = None
+    for attempt in range(2):
+        call_resp = http_post(
+            f"{FLUX_SPACE_BASE}/gradio_api/call/infer",
+            json={"data": [prompt[:400], seed, True, width, height, 4]},
+            timeout=20.0,
+        )
+        if getattr(call_resp, "status_code", 500) == 200:
+            break
+        if attempt == 0 and getattr(call_resp, "status_code", 500) in (429, 502, 503):
+            import time
+
+            time.sleep(2.0)
     if getattr(call_resp, "status_code", 500) != 200:
         return None
     event_id = (call_resp.json() or {}).get("event_id")
@@ -99,6 +107,7 @@ def generate_free_ai_image(
     http_get: Optional[Callable[..., Any]] = None,
     http_post: Optional[Callable[..., Any]] = None,
     subtitle: str = "FeedPilot Studio Asset",
+    background_only: bool = False,
 ) -> tuple[str, str]:
     """Generate an image for `prompt` and return `(file_path, source_tag)`.
 
@@ -108,16 +117,19 @@ def generate_free_ai_image(
     """
     dest = Path(output_path)
     dest.parent.mkdir(parents=True, exist_ok=True)
+    target_size = ASPECT_DIMENSIONS.get(aspect_ratio, (1024, 1280))
 
     if dry_run:
         saved = create_sample_image(
             str(dest),
             title=prompt[:64] or "FeedPilot Post",
             subtitle=subtitle,
+            size=target_size,
+            background_only=background_only,
         )
         return saved, "dry_run_card"
 
-    width, height = ASPECT_DIMENSIONS.get(aspect_ratio, (1024, 1280))
+    width, height = target_size
     if seed is None:
         seed = int(hashlib.sha256(prompt.encode("utf-8")).hexdigest()[:8], 16) % 1_000_000
     fetcher = http_get or httpx.get
@@ -155,5 +167,7 @@ def generate_free_ai_image(
         str(dest),
         title=prompt[:64] or "FeedPilot Post",
         subtitle=subtitle,
+        size=target_size,
+        background_only=background_only,
     )
     return saved, "pillow_fallback"
