@@ -742,6 +742,11 @@ if backend_online:
                 value=True,
                 help="Automatically cross-post published 9:16 Reels to your Instagram Story",
             )
+            visual_style_label = c2.selectbox(
+                "Visual style",
+                ["Auto (Smart)", "SaaS Infographic Card", "AI 3D Artwork"],
+                index=0,
+            )
             overlay_text = c2.text_input("Optional image overlay text", value="")
             watermark_text = c3.text_input(
                 "Optional watermark text",
@@ -773,6 +778,11 @@ if backend_online:
                     "watermark_text": watermark_text or None,
                     "language": st.session_state["output_language"],
                     "also_share_to_story": also_share_to_story,
+                    "visual_style": (
+                        "infographic"
+                        if visual_style_label == "SaaS Infographic Card"
+                        else ("ai_art" if visual_style_label == "AI 3D Artwork" else "auto")
+                    ),
                 }
                 res = _api_post("/posts/create", payload)
                 st.success(

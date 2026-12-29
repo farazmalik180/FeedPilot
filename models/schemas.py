@@ -107,6 +107,10 @@ class PostBriefInput(BaseModel):
         default=True,
         description="When publishing a Reel, also share the same 9:16 video to Instagram Stories",
     )
+    visual_style: Literal["auto", "ai_art", "infographic"] = Field(
+        default="auto",
+        description="Visual generation mode: SaaS infographic diagram, AI 3D artwork, or auto-detected",
+    )
 
 
 class CaptionVariant(BaseModel):

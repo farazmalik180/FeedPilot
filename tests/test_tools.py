@@ -529,3 +529,40 @@ def test_reel_safe_frame_and_9x16_fallback_aspect(tmp_path: Path) -> None:
         size=(896, 1600),
     )
     assert Path(card_path).exists()
+
+
+def test_saas_infographic_renderer_and_copilot_routing(tmp_path: Path, monkeypatch) -> None:
+    """SaaS infographic renderer outputs crisp 4:5 cards and routes explanatory prompts in CreatePostFlow."""
+    from config import get_settings
+    from flows.create_post_flow import _fallback_infographic_spec, _should_use_infographic, run_create_post_flow
+    from models.db import init_db
+    from models.schemas import AspectRatio, PostBriefInput
+    from tools.infographic_engine import render_infographic_carousel_slide2, render_infographic_post
+
+    db = tmp_path / "infog.db"
+    monkeypatch.setenv("FEEDPILOT_DRY_RUN", "true")
+    monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db}")
+    monkeypatch.setenv("LOCAL_MEDIA_DIR", str(tmp_path / "media"))
+    get_settings.cache_clear()
+    init_db(f"sqlite:///{db}")
+
+    brief = PostBriefInput(
+        topic="What is n8n? Workflow Automation Explained",
+        post_format="carousel",
+        aspect_ratio=AspectRatio.PORTRAIT,
+        watermark_text="@agenticai470",
+    )
+    assert _should_use_infographic(brief) is True
+    spec = _fallback_infographic_spec(brief.topic, "carousel")
+    s1 = render_infographic_post(spec, str(tmp_path / "s1.jpg"), aspect_ratio="4:5", watermark_text="@agenticai470")
+    s2 = render_infographic_carousel_slide2(spec, str(tmp_path / "s2.jpg"), aspect_ratio="4:5", watermark_text="@agenticai470")
+    with Image.open(s1) as im1, Image.open(s2) as im2:
+        assert im1.size == (1080, 1350)
+        assert im2.size == (1080, 1350)
+
+    state = run_create_post_flow(brief)
+    assert state.post_id is not None
+    assert "visual_style:infographic" in state.operations_applied
+    assert len(state.processed_image_paths) == 2
+    get_settings.cache_clear()

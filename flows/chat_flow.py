@@ -330,6 +330,20 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
             if cls.post_format == "reel"
             else self.state.request.aspect_ratio
         )
+        combined_text = f"{self.state.request.message} {cls.topic or ''}".lower()
+        infographic_trigger = bool(
+            re.search(
+                r"\b(infographic|diagram|saas|what\s+is|what\s+are|what\s+exactly\s+is|explain|"
+                r"connected\s+nodes|workflow\s+automation|architecture|comparison|cheat\s*sheet|"
+                r"swipe\s+to\s+learn|light\s+saas)\b",
+                combined_text,
+            )
+        )
+        eff_visual_style = (
+            "infographic"
+            if (cls.post_format in ("single_image", "carousel") and infographic_trigger and not self.state.request.image_paths)
+            else "auto"
+        )
         brief = PostBriefInput(
             topic=cls.topic or self.state.request.message[:180],
             goal=cls.goal,
@@ -341,6 +355,7 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
             overlay_text=cls.overlay_text,
             watermark_text=handle or None,
             language=lang,
+            visual_style=eff_visual_style,
         )
         state = run_create_post_flow(brief)
         post_dict: Optional[dict[str, Any]] = None
@@ -372,6 +387,8 @@ class ChatCopilotFlow(Flow[ChatCopilotState]):
         gen_tag = next((op for op in state.operations_applied if op.startswith("image_gen:")), "")
         if "reel_animation:9x16_mp4" in state.operations_applied:
             visual_note = "an animated 9:16 AI Reel (.mp4)"
+        elif "visual_style:infographic" in state.operations_applied:
+            visual_note = "a SaaS-style infographic card"
         elif gen_tag in ("image_gen:hf_flux_schnell", "image_gen:pollinations_free"):
             visual_note = "an AI-generated image"
         else:

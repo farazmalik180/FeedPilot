@@ -5,6 +5,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
+import re
 import uuid
 from typing import Optional
 from crewai import Crew, Process
@@ -27,6 +28,14 @@ from models.schemas import (
     VisualEditOutput,
 )
 from tools.image_gen import build_image_prompt, generate_free_ai_image
+from tools.infographic_engine import (
+    InfographicFeature,
+    InfographicNode,
+    InfographicSpec,
+    InfographicStep,
+    render_infographic_carousel_slide2,
+    render_infographic_post,
+)
 from tools.llm_provider import get_llm, reset_trace_context, set_trace_context
 from tools.reel_animator import create_animated_reel
 from tools.runtime_context import get_runtime_config
@@ -165,6 +174,125 @@ def _draft_reel_storyboard(
         return fallback
 
 
+_INFOGRAPHIC_PATTERN = re.compile(
+    r"\b(infographic|diagram|saas|what\s+is|what\s+are|what\s+exactly\s+is|"
+    r"explain|workflow\s+automation|architecture|comparison|cheat\s*sheet|connected\s+nodes)\b",
+    re.IGNORECASE,
+)
+
+
+def _should_use_infographic(brief: PostBriefInput) -> bool:
+    if brief.visual_style == "infographic":
+        return True
+    if brief.visual_style == "ai_art":
+        return False
+    return bool(_INFOGRAPHIC_PATTERN.search(f"{brief.topic} {brief.goal}"))
+
+
+def _fallback_infographic_spec(topic: str, post_format: str) -> InfographicSpec:
+    clean = topic.strip() or "AI Automation"
+    low = clean.lower()
+    if "n8n" in low:
+        hub = "n8n"
+        h_top, h_acc = "What is", "n8n?"
+        sub = "A powerful workflow automation tool to connect, automate and simplify your work."
+        nodes = [
+            InfographicNode(label="AI Model", icon="brain"),
+            InfographicNode(label="Gmail", icon="mail"),
+            InfographicNode(label="WhatsApp", icon="chat"),
+            InfographicNode(label="Sheets", icon="sheet"),
+            InfographicNode(label="Webhooks", icon="webhook"),
+        ]
+        feats = [
+            InfographicFeature(icon="bolt", label="Automate Tasks"),
+            InfographicFeature(icon="puzzle", label="Integrate Tools"),
+            InfographicFeature(icon="brain", label="Build AI Agents"),
+            InfographicFeature(icon="rocket", label="Boost Output"),
+        ]
+        theme = "magenta"
+    else:
+        short_hub = " ".join(clean.replace("?", "").split()[:2])[:18] or "AI Hub"
+        hub = short_hub
+        h_top, h_acc = "Understanding", short_hub
+        sub = f"A visual breakdown of how {short_hub} connects tools, context, and automation."
+        nodes = [
+            InfographicNode(label="LLM Core", icon="brain"),
+            InfographicNode(label="Email", icon="mail"),
+            InfographicNode(label="Messaging", icon="chat"),
+            InfographicNode(label="Database", icon="database"),
+            InfographicNode(label="APIs", icon="webhook"),
+        ]
+        feats = [
+            InfographicFeature(icon="bolt", label="Automate Tasks"),
+            InfographicFeature(icon="link", label="Connect APIs"),
+            InfographicFeature(icon="brain", label="Smart Routing"),
+            InfographicFeature(icon="rocket", label="Scale Speed"),
+        ]
+        theme = "magenta" if any(k in low for k in ("magenta", "pink", "saas", "workflow")) else "indigo"
+
+    return InfographicSpec(
+        hub_label=hub,
+        nodes=nodes,
+        headline_top=h_top,
+        headline_accent=h_acc,
+        subtitle=sub[:118],
+        features=feats,
+        cta_pill="Swipe to Learn More ->" if post_format == "carousel" else "Save & Try This ->",
+        accent_theme=theme,  # type: ignore[arg-type]
+        steps_title=f"How {hub} Works Step-by-Step"[:38],
+        steps=[
+            InfographicStep(title="1. Trigger Event", detail="Starts automatically from a webhook, form, or schedule."),
+            InfographicStep(title="2. Connect Apps", detail="Routes structured JSON smoothly between email, sheets, and APIs."),
+            InfographicStep(title="3. AI Decision", detail="Calls an LLM node to classify, summarize, or generate content."),
+            InfographicStep(title="4. Deliver Result", detail="Sends final verified outputs across your team tools."),
+        ],
+    )
+
+
+def _draft_infographic_spec(
+    topic: str,
+    goal: str,
+    language: str,
+    post_format: str,
+    eff_dry: bool,
+    has_groq_key: bool,
+) -> InfographicSpec:
+    """Ask Groq for a crisp structured InfographicSpec tailored to the user's topic."""
+    fallback = _fallback_infographic_spec(topic, post_format)
+    if eff_dry or not has_groq_key:
+        return fallback
+    try:
+        resp = get_llm(temperature=0.25).call(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Design a clean SaaS Instagram infographic diagram card in JSON matching InfographicSpec.\n"
+                        "- `hub_label`: very short core subject name (1-2 words, e.g. 'n8n', 'CrewAI', 'RAG').\n"
+                        "- `nodes`: 5 short app/tool/component nodes connecting into the hub (`label` <= 14 chars; pick best matching `icon`).\n"
+                        "- `headline_top`: 1-3 words (e.g. 'What is' or 'How it works:').\n"
+                        "- `headline_accent`: bold focal 1-2 words (e.g. 'n8n?' or 'AI Agents').\n"
+                        "- `subtitle`: 1 concise sentence (10-16 words) explaining it simply.\n"
+                        "- `features`: exactly 4 short 2-word takeaways (`label` <= 20 chars).\n"
+                        "- `cta_pill`: 'Swipe to Learn More ->' if carousel else a 3-4 word takeaway pill.\n"
+                        "- `accent_theme`: 'magenta' if pink/magenta or workflow automation is requested, else 'indigo' or 'emerald'.\n"
+                        "- `steps`: 4 concise numbered steps showing how it works."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": f"Language: {language}\nFormat: {post_format}\nTopic: {topic}\nGoal: {goal}",
+                },
+            ],
+            response_model=InfographicSpec,
+        )
+        if isinstance(resp, InfographicSpec):
+            return resp
+        return InfographicSpec.model_validate(resp)
+    except Exception:
+        return fallback
+
+
 class CreatePostState(BaseModel):
     """Typed Pydantic state for CreatePostFlow."""
 
@@ -278,6 +406,37 @@ class CreatePostFlow(Flow[CreatePostState]):
             return self.state.run_id
 
         if not raw_paths:
+            if _should_use_infographic(self.state.brief):
+                spec = _draft_infographic_spec(
+                    topic=self.state.brief.topic,
+                    goal=self.state.brief.goal,
+                    language=self.state.brief.language,
+                    post_format=self.state.brief.post_format,
+                    eff_dry=eff_dry,
+                    has_groq_key=bool(rt.groq_api_key or cfg.groq_api_key),
+                )
+                target_ratio = ratio if ratio in ("4:5", "1:1") else "4:5"
+                s1 = render_infographic_post(
+                    spec,
+                    output_path=f"{cfg.local_media_dir}/infographic_{self.state.run_id}_1.jpg",
+                    aspect_ratio=target_ratio,
+                    watermark_text=self.state.brief.watermark_text,
+                )
+                slides = [s1]
+                if self.state.brief.post_format == "carousel":
+                    s2 = render_infographic_carousel_slide2(
+                        spec,
+                        output_path=f"{cfg.local_media_dir}/infographic_{self.state.run_id}_2.jpg",
+                        aspect_ratio=target_ratio,
+                        watermark_text=self.state.brief.watermark_text,
+                    )
+                    slides.append(s2)
+                ops.append("visual_style:infographic")
+                ops.append(f"crop:{target_ratio}")
+                self.state.processed_image_paths = slides
+                self.state.operations_applied = ops
+                return self.state.run_id
+
             ws_settings = get_workspace_settings(cfg.database_url, rt.workspace_id)
             niche = ws_settings.get("niche") or cfg.feedpilot_default_niche
             prompt_text = build_image_prompt(
