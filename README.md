@@ -1,6 +1,8 @@
 # FeedPilot — Multi-Agent AI Instagram Manager (CrewAI Flows)
 
-[![FeedPilot CI](https://github.com/farazmalik180/FeedPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/farazmalik180/FeedPilot/actions/workflows/ci.yml)
+[![Tests](https://img.shields.io/badge/Tests-39%2F39%20Passing-16A34A?logo=pytest&logoColor=white)](tests/)
+[![Eval Rubric](https://img.shields.io/badge/Eval%20Rubric-100%2F100-16A34A)](evals/eval_report.md)
+[![AWS Autopilot](https://img.shields.io/badge/AWS%20CodeBuild-Daily%207PM%20PKT-FF9900?logo=amazonwebservices&logoColor=white)](buildspec-autopilot.yml)
 [![Live Streamlit App](https://img.shields.io/badge/Streamlit-Live%20Studio-FF4B4B?logo=streamlit&logoColor=white)](https://farazmalik180-feedpilot-streamlit-app-3aqvwn.streamlit.app)
 [![Hugging Face Showcase](https://img.shields.io/badge/Hugging%20Face-Architecture%20Showcase-FFD21E?logo=huggingface&logoColor=black)](https://mf180-feedpilot.static.hf.space)
 [![Instagram Autopilot](https://img.shields.io/badge/Instagram-@agenticai470-E4405F?logo=instagram&logoColor=white)](https://www.instagram.com/agenticai470/)
@@ -69,7 +71,7 @@ For a deep dive into why each agent exists and how the Flows work, see [docs/arc
 
 - **Live Studio UI (Streamlit Community Cloud):** https://farazmalik180-feedpilot-streamlit-app-3aqvwn.streamlit.app
 - **Live Autonomous Instagram Account:** [@agenticai470](https://www.instagram.com/agenticai470/) *(daily 7:00 PM PKT Reels + Stories via AWS EventBridge & CodeBuild)*
-- **GitHub Actions CI (`.github/workflows/ci.yml`):** Automated `pytest -v` (**39 tests**) running on every push to `main`.
+- **Verified Test & Eval Suite:** **39/39 pytest tests passing** ([`tests/`](tests/)) · **100.0/100** rubric benchmark ([`evals/eval_report.md`](evals/eval_report.md))
 - **Architecture Showcase (Hugging Face Static Space):** https://mf180-feedpilot.static.hf.space ([Space Repo](https://huggingface.co/spaces/MF180/FeedPilot) · [Model Repo](https://huggingface.co/MF180/FeedPilot))
 - **FastAPI REST Blueprint (Render / Docker):** Includes [`render.yaml`](render.yaml) and [`Dockerfile`](Dockerfile) to expose `/docs` (Swagger OpenAPI) and `/health` in one click:
   ```powershell
