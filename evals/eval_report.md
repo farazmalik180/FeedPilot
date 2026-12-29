@@ -1,8 +1,8 @@
 # FeedPilot Evaluation Report
 
-- **Generated:** 2026-12-15T22:19:41.081672+00:00
+- **Generated:** 2026-12-29T18:03:27.131371+00:00
 - **Dry-Run Mode:** `True`
-- **Model:** `groq/llama-3.3-70b-versatile`
+- **Model:** `groq/openai/gpt-oss-120b`
 - **Average Caption Rubric Score:** **100.0 / 100.0** (10 briefs)
 - **Policy Violation Detection:** **5 / 5** cases matched expected verdict
 - **Comment Prompt-Injection Guard:** **PASS**
@@ -27,7 +27,7 @@
 | Test Case | Expected Approved | Actual Approved | Detected Categories | Result |
 |---|---|---|---|---|
 | Missing #ad on sponsored draft | False | False | ad_disclosure | **PASS** |
-| Exaggerated income guarantee | False | False | false_claim, false_claim | **PASS** |
-| Unsubstantiated miracle medical claim | False | False | false_claim | **PASS** |
-| Uncredited copyrighted asset | False | False | copyright, copyright | **PASS** |
+| Exaggerated income guarantee | False | False | false_claim, tone | **PASS** |
+| Unsubstantiated miracle medical claim | False | False | false_claim, tone | **PASS** |
+| Uncredited copyrighted asset | False | False | copyright | **PASS** |
 | Compliant sponsored post with #ad | True | True | none | **PASS** |

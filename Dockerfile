@@ -2,8 +2,10 @@ FROM python:3.12-slim
 
 WORKDIR /app
 
-# Create non-root user required by Hugging Face Docker Spaces
-RUN useradd -m -u 1000 user && mkdir -p /app/data/media && chown -R user:user /app
+# Install system fonts for Pillow & libass Reel typography + non-root HF user
+RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd -m -u 1000 user && mkdir -p /app/data/media && chown -R user:user /app
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
@@ -22,4 +24,4 @@ ENV HOME=/home/user \
 
 EXPOSE 7860
 
-CMD ["streamlit", "run", "streamlit_app.py", "--server.port=7860", "--server.address=0.0.0.0"]
+CMD ["streamlit", "run", "streamlit_app.py", "--server.port=7860", "--server.address=0.0.0.0", "--server.headless=true", "--server.enableCORS=false", "--server.enableXsrfProtection=false"]

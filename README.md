@@ -1,6 +1,11 @@
 # FeedPilot — Multi-Agent AI Instagram Manager (CrewAI Flows)
 
-**FeedPilot** is an MVP AI Instagram manager for a single creator/business account, built to demonstrate multi-agent orchestration with **CrewAI Flows**, **Pydantic v2** contracts, **Groq** (via LiteLLM with rate-limit backoff, RPM throttling, and SQLite response caching), **FastAPI**, **Streamlit**, and the **Official Instagram API with Business Login for Instagram**.
+[![FeedPilot CI](https://github.com/farazmalik180/FeedPilot/actions/workflows/ci.yml/badge.svg)](https://github.com/farazmalik180/FeedPilot/actions/workflows/ci.yml)
+[![Live Streamlit App](https://img.shields.io/badge/Streamlit-Live%20Studio-FF4B4B?logo=streamlit&logoColor=white)](https://farazmalik180-feedpilot-streamlit-app-3aqvwn.streamlit.app)
+[![Hugging Face Showcase](https://img.shields.io/badge/Hugging%20Face-Architecture%20Showcase-FFD21E?logo=huggingface&logoColor=black)](https://mf180-feedpilot.static.hf.space)
+[![Instagram Autopilot](https://img.shields.io/badge/Instagram-@agenticai470-E4405F?logo=instagram&logoColor=white)](https://www.instagram.com/agenticai470/)
+
+**FeedPilot** is an AI Instagram manager and publishing studio built with **CrewAI Flows**, **Pydantic v2** contracts, **Groq** (via LiteLLM with rate-limit backoff, RPM throttling, and SQLite response caching), **FastAPI**, **Streamlit**, **AWS (S3, EventBridge Scheduler, CodeBuild)**, and the **Official Meta Instagram API**.
 
 > **Safe by default:** `FEEDPILOT_DRY_RUN=true` runs all 6 Flow pipelines end-to-end with zero Instagram or Groq credentials required. When `GROQ_API_KEY` is provided (in `.env` or the UI sidebar), real Groq inference runs while Instagram publishing remains safely simulated until you enable Live mode.
 
@@ -52,21 +57,24 @@ For a deep dive into why each agent exists and how the Flows work, see [docs/arc
 - **Human-in-the-Loop (HITL):** Posts and comment replies cannot be published or sent without explicit approval persisted in SQLite via the UI/API.
 - **Prompt-Injection Defense (`tools/security.py`):** Comment text is wrapped in `<untrusted_instagram_comment>` envelopes and scanned for instruction-override, secret-exfiltration, and sensitive/legal triggers.
 - **Groq Free-Tier Protection (`tools/llm_provider.py`):** RPM request throttle, exponential backoff on HTTP 429, SQLite response cache, plus per-step token & estimated cost telemetry in the UI.
-- **Official Instagram API (`tools/instagram_api.py`):** Uses `https://graph.instagram.com` with Business Login for Instagram (`instagram_business_*` scopes, Standard Access for your own Business/Creator account).
+- **1080p Documentary Reels & Story Cross-Posting (`tools/reel_animator.py`):** Generates **Full-HD `1080×1920 @ 24fps`** (`H.264 High Profile`, `CRF 18`, `48kHz stereo 192 kbps AAC`) 8-beat Reels from `FLUX.1-schnell` visuals with free neural voiceover (`edge-tts`), `WordBoundary`-synced gold-highlighted `.ass` kinetic captions, looping synth audio, and automatic cross-posting of published Reels to Instagram Stories (`media_type=STORIES`).
+- **Automated Quality & Safety Evaluations (`evals/run_evals.py`):** Latest benchmark (`groq/openai/gpt-oss-120b`) scored **100.0 / 100.0** across 10 sample briefs, **5 / 5** on policy-violation detection, and **PASS** on comment prompt-injection screening ([evals/eval_report.md](evals/eval_report.md)).
+- **Autonomous Daily Cloud Publishing (`flows/autopilot_flow.py`):** Triggered daily at 7:00 PM PKT via AWS EventBridge Scheduler -> AWS CodeBuild with automatic compliance retry and Meta `code=9007` readiness recovery.
+- **Official Instagram API (`tools/instagram_api.py`):** Uses Business Login for Instagram (`graph.instagram.com`) and Meta Unified Login (`graph.facebook.com`) with `instagram_business_*` scopes.
 - **Public Media Hosting (`tools/media_host.py`):** Dev mode serving `LOCAL_MEDIA_DIR` via FastAPI + HTTPS tunnel (`ngrok`/`cloudflared`) OR S3-compatible object storage (`boto3`).
 
 ---
 
-## One-Click Cloud Hosting & Showcase
+## Live Deployments & Verification
 
-- **Live App (Streamlit Community Cloud):** https://farazmalik180-feedpilot-streamlit-app-3aqvwn.streamlit.app
-- **Static Architecture Showcase (Hugging Face):** https://mf180-feedpilot.static.hf.space ([Space Repo](https://huggingface.co/spaces/MF180/FeedPilot))
-- **One-Click Streamlit Community Cloud Deploy (Free):** [Deploy `streamlit_app.py`](https://share.streamlit.io/deploy?repository=farazmalik180/FeedPilot&branch=main&mainModule=streamlit_app.py)
-- **One-Command Docker Compose:**
+- **Live Studio UI (Streamlit Community Cloud):** https://farazmalik180-feedpilot-streamlit-app-3aqvwn.streamlit.app
+- **Live Autonomous Instagram Account:** [@agenticai470](https://www.instagram.com/agenticai470/) *(daily 7:00 PM PKT Reels + Stories via AWS EventBridge & CodeBuild)*
+- **GitHub Actions CI (`.github/workflows/ci.yml`):** Automated `pytest -v` (**39 tests**) running on every push to `main`.
+- **Architecture Showcase (Hugging Face Static Space):** https://mf180-feedpilot.static.hf.space ([Space Repo](https://huggingface.co/spaces/MF180/FeedPilot) · [Model Repo](https://huggingface.co/MF180/FeedPilot))
+- **FastAPI REST Blueprint (Render / Docker):** Includes [`render.yaml`](render.yaml) and [`Dockerfile`](Dockerfile) to expose `/docs` (Swagger OpenAPI) and `/health` in one click:
   ```powershell
   docker compose up --build
   ```
-- **Render Blueprint:** Includes [`render.yaml`](render.yaml) for single-click Docker web service deployment.
 
 ---
 
@@ -81,7 +89,7 @@ FeedPilot/
 ├── api/             # FastAPI backend + /chat + /workspace/profile + /media + OAuth callback
 ├── ui/              # Streamlit Studio UI (Copilot chat, @handle bar, approvals, comments, analytics, traces)
 ├── evals/           # 10-brief quality rubric + policy violation benchmark -> eval_report.md
-├── tests/           # Unit, Copilot, global UX & E2E dry-run Flow tests (22 passing)
+├── tests/           # Unit, Copilot, global UX & E2E dry-run Flow tests (39 passing)
 ├── docs/            # Agent & Flow design documentation
 ├── streamlit_app.py # Unified single-command / cloud launcher (auto-starts embedded FastAPI)
 ├── demo.py          # One-command dry-run end-to-end demo
