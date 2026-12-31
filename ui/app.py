@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import os
 import threading
 import uuid
@@ -10,6 +12,8 @@ from typing import Any
 import httpx
 import pandas as pd
 import streamlit as st
+
+from config import get_settings
 
 
 def _api_base_url() -> str:
@@ -54,6 +58,65 @@ st.set_page_config(
     page_icon=":material/auto_awesome:",
     layout="wide",
 )
+
+
+def _read_config_secret(env_name: str, settings_attr: str) -> str:
+    """Resolve an optional secret/setting from env override, st.secrets, or Settings."""
+    if env_name in os.environ:
+        return os.environ[env_name].strip()
+    try:
+        if env_name in st.secrets:
+            return str(st.secrets[env_name]).strip()
+    except Exception:
+        pass
+    try:
+        return str(getattr(get_settings(), settings_attr, "") or "").strip()
+    except Exception:
+        return ""
+
+
+def _verify_passcode(candidate: str, expected_pass: str, expected_hash: str) -> bool:
+    """Verify entered passcode in constant time against plaintext or SHA-256 hex digest."""
+    cleaned = candidate.strip()
+    if not cleaned:
+        return False
+    if expected_pass and hmac.compare_digest(cleaned, expected_pass):
+        return True
+    if expected_hash:
+        digest = hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+        if hmac.compare_digest(digest.lower(), expected_hash.lower()):
+            return True
+    return False
+
+
+_expected_pass = _read_config_secret("FEEDPILOT_PASSCODE", "feedpilot_passcode")
+_expected_hash = _read_config_secret("FEEDPILOT_PASSCODE_HASH", "feedpilot_passcode_hash")
+_passcode_required = bool(_expected_pass or _expected_hash)
+
+if _passcode_required and not st.session_state.get("_app_unlocked", False):
+    _, _lock_col, _ = st.columns([1, 1.4, 1])
+    with _lock_col:
+        st.title("FeedPilot — Locked")
+        st.caption("Enter the studio passcode to unlock the AI Instagram Copilot.")
+        with st.form("passcode_unlock_form", clear_on_submit=False):
+            entered_passcode = st.text_input(
+                "Passcode",
+                type="password",
+                placeholder="Enter passcode",
+            )
+            unlock_clicked = st.form_submit_button(
+                "Unlock studio",
+                type="primary",
+                icon=":material/lock_open:",
+                width="stretch",
+            )
+        if unlock_clicked:
+            if _verify_passcode(entered_passcode, _expected_pass, _expected_hash):
+                st.session_state["_app_unlocked"] = True
+                st.rerun()
+            else:
+                st.error("Incorrect passcode. Please try again.")
+    st.stop()
 
 # Initialize per-visitor session state in one clear place
 st.session_state.setdefault("workspace_id", f"ws_{uuid.uuid4().hex[:10]}")
@@ -458,6 +521,11 @@ with st.sidebar:
                 st.rerun()
             except Exception as exc:
                 st.error(f"Reset failed: {exc}")
+
+    if _passcode_required:
+        if st.button("Lock app", icon=":material/lock:", width="stretch"):
+            st.session_state["_app_unlocked"] = False
+            st.rerun()
 
 
 st.title("FeedPilot studio")

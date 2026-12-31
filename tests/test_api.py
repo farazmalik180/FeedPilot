@@ -16,6 +16,8 @@ from models.db import init_db
 def api_client(tmp_path: Path, monkeypatch) -> TestClient:
     db_file = tmp_path / "api_test.db"
     monkeypatch.setenv("FEEDPILOT_DRY_RUN", "true")
+    monkeypatch.setenv("FEEDPILOT_PASSCODE", "")
+    monkeypatch.setenv("FEEDPILOT_PASSCODE_HASH", "")
     monkeypatch.setenv("GROQ_API_KEY", "")
     monkeypatch.setenv("DATABASE_URL", f"sqlite:///{db_file}")
     monkeypatch.setenv("LLM_CACHE_PATH", str(tmp_path / "cache.db"))
@@ -102,6 +104,9 @@ def test_streamlit_app_renders_cleanly(monkeypatch) -> None:
     from types import SimpleNamespace
     from streamlit.testing.v1 import AppTest
 
+    monkeypatch.setenv("FEEDPILOT_PASSCODE", "")
+    monkeypatch.setenv("FEEDPILOT_PASSCODE_HASH", "")
+
     class FakeHttpClient:
         def __init__(self, *args, **kwargs):
             pass
@@ -152,6 +157,8 @@ def test_streamlit_unified_entrypoint_inprocess_asgi(tmp_path: Path, monkeypatch
 
     db_file = tmp_path / "asgi_ui.db"
     monkeypatch.setenv("FEEDPILOT_DRY_RUN", "true")
+    monkeypatch.setenv("FEEDPILOT_PASSCODE", "")
+    monkeypatch.setenv("FEEDPILOT_PASSCODE_HASH", "")
     monkeypatch.setenv("GROQ_API_KEY", "")
     monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", "")
     monkeypatch.setenv("INSTAGRAM_USER_ID", "")
@@ -214,6 +221,8 @@ def test_streamlit_owner_mode_auto_connects(tmp_path: Path, monkeypatch) -> None
 
     db_file = tmp_path / "owner_ui.db"
     monkeypatch.setenv("FEEDPILOT_DRY_RUN", "false")
+    monkeypatch.setenv("FEEDPILOT_PASSCODE", "")
+    monkeypatch.setenv("FEEDPILOT_PASSCODE_HASH", "")
     monkeypatch.setenv("GROQ_API_KEY", "gsk_owner_secret_123")
     monkeypatch.setenv("INSTAGRAM_ACCESS_TOKEN", "EAA_owner_token_123")
     monkeypatch.setenv("INSTAGRAM_USER_ID", "17841427690381683")
@@ -234,4 +243,86 @@ def test_streamlit_owner_mode_auto_connects(tmp_path: Path, monkeypatch) -> None
     assert ws_val == "agenticai470"
     uid_val = [w for w in at.text_input if w.label == "Instagram User ID"][0].value
     assert uid_val == "17841427690381683"
+    get_settings.cache_clear()
+
+
+def test_streamlit_passcode_gate_locks_and_unlocks(monkeypatch) -> None:
+    from types import SimpleNamespace
+    from streamlit.testing.v1 import AppTest
+
+    class FakeHttpClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url: str, params=None, headers=None):
+            if url.endswith("/health"):
+                data = {
+                    "status": "ok",
+                    "workspace_id": "ws_test",
+                    "account_handle": "@test",
+                    "dry_run": True,
+                    "groq_configured": False,
+                    "groq_model": "groq/llama-3.3-70b-versatile",
+                    "instagram_configured": False,
+                    "media_host_backend": "local",
+                    "language": "English",
+                }
+            elif url.endswith("/workspace/profile"):
+                data = {
+                    "workspace_id": "ws_test",
+                    "account_handle": "@test",
+                    "niche": "AI",
+                    "language": "English",
+                }
+            elif url.endswith("/chat/history"):
+                data = {"messages": []}
+            else:
+                data = {"posts": [], "comments": [], "reports": [], "runs": [], "steps": []}
+            return SimpleNamespace(json=lambda: data, raise_for_status=lambda: None)
+
+    monkeypatch.setattr("httpx.Client", FakeHttpClient)
+    monkeypatch.setenv("FEEDPILOT_PASSCODE", "999111")
+    monkeypatch.setenv("FEEDPILOT_PASSCODE_HASH", "")
+    get_settings.cache_clear()
+
+    app_path = Path(__file__).resolve().parent.parent / "ui" / "app.py"
+    at = AppTest.from_file(str(app_path), default_timeout=20)
+    at.run()
+    assert not at.exception
+    assert len(at.title) == 1
+    assert at.title[0].value == "FeedPilot — Locked"
+
+    # Wrong passcode keeps the studio locked
+    pass_inputs = [w for w in at.text_input if w.label == "Passcode"]
+    assert pass_inputs
+    pass_inputs[0].set_value("000000")
+    unlock_btn = [b for b in at.button if b.label == "Unlock studio"][0]
+    unlock_btn.click().run()
+    assert not at.exception
+    assert len(at.error) == 1
+    assert "Incorrect passcode" in at.error[0].value
+    assert at.title[0].value == "FeedPilot — Locked"
+
+    # Correct passcode unlocks the studio
+    pass_inputs = [w for w in at.text_input if w.label == "Passcode"]
+    pass_inputs[0].set_value("999111")
+    unlock_btn = [b for b in at.button if b.label == "Unlock studio"][0]
+    unlock_btn.click().run()
+    assert not at.exception
+    assert len(at.title) == 1
+    assert at.title[0].value == "FeedPilot studio"
+
+    # Clicking Lock app in the sidebar locks the studio again
+    lock_btns = [b for b in at.button if b.label == "Lock app"]
+    assert lock_btns
+    lock_btns[0].click().run()
+    assert not at.exception
+    assert len(at.title) == 1
+    assert at.title[0].value == "FeedPilot — Locked"
     get_settings.cache_clear()

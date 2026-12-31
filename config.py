@@ -79,6 +79,10 @@ class Settings(BaseSettings):
         alias="FEEDPILOT_DEFAULT_NICHE",
     )
 
+    # Optional Passcode Lock (empty = unlocked public studio)
+    feedpilot_passcode: str = Field(default="", alias="FEEDPILOT_PASSCODE")
+    feedpilot_passcode_hash: str = Field(default="", alias="FEEDPILOT_PASSCODE_HASH")
+
     def ensure_directories(self) -> None:
         """Create local runtime directories, falling back to temp dir if read-only."""
         try:
